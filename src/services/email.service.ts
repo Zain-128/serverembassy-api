@@ -214,6 +214,8 @@ export async function sendOrderAlert(order: {
   subtotal: number;
   discount?: number;
   shippingCost?: number;
+  shippingMethodCode?: string;
+  shippingMethodName?: string;
   tax?: number;
   total: number;
   paymentMethod: string;
@@ -306,7 +308,7 @@ export async function sendOrderAlert(order: {
         </div>
         ${order.discount ? `<div style="display: flex; justify-content: space-between; font-size: 13px; color: #16a34a; margin-bottom: 6px;"><span>Discount:</span><span>-${formatCurrency(order.discount)}</span></div>` : ""}
         <div style="display: flex; justify-content: space-between; font-size: 13px; color: #475569; margin-bottom: 6px;">
-          <span>Shipping:</span>
+          <span>Shipping${order.shippingMethodName ? ` (${order.shippingMethodName})` : ""}:</span>
           <span>${order.shippingCost ? formatCurrency(order.shippingCost) : "FREE"}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0;">
@@ -316,13 +318,13 @@ export async function sendOrderAlert(order: {
       </div>
 
       ${
-        shipping.streetAddress
+        shipping.streetAddress || shipping.address
           ? `
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
         <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">Shipping Address</div>
         <div style="font-size: 13px; color: #0f172a; line-height: 1.5;">
-          ${shipping.streetAddress}<br/>
-          ${shipping.city || ""}, ${shipping.state || ""} ${shipping.postalCode || ""}<br/>
+          ${shipping.streetAddress || shipping.address}<br/>
+          ${[shipping.city, shipping.state, shipping.postalCode].filter(Boolean).join(", ")}${[shipping.city, shipping.state, shipping.postalCode].some(Boolean) ? "<br/>" : ""}
           ${shipping.country || "United States"}
         </div>
       </div>`
@@ -367,7 +369,7 @@ export async function sendOrderAlert(order: {
         </div>
         ${order.discount ? `<div style="display: flex; justify-content: space-between; font-size: 13px; color: #16a34a; margin-bottom: 6px;"><span>Discount:</span><span>-${formatCurrency(order.discount)}</span></div>` : ""}
         <div style="display: flex; justify-content: space-between; font-size: 13px; color: #475569; margin-bottom: 6px;">
-          <span>Shipping:</span>
+          <span>Shipping${order.shippingMethodName ? ` (${order.shippingMethodName})` : ""}:</span>
           <span>${order.shippingCost ? formatCurrency(order.shippingCost) : "FREE"}</span>
         </div>
         <div style="display: flex; justify-content: space-between; font-size: 18px; font-weight: 700; color: #0f172a; margin-top: 10px; padding-top: 10px; border-top: 1px solid #e2e8f0;">
@@ -377,13 +379,13 @@ export async function sendOrderAlert(order: {
       </div>
 
       ${
-        shipping.streetAddress
+        shipping.streetAddress || shipping.address
           ? `
       <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 20px;">
         <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-bottom: 6px;">Shipping Destination</div>
         <div style="font-size: 13px; color: #0f172a; line-height: 1.5;">
-          ${shipping.streetAddress}<br/>
-          ${shipping.city || ""}, ${shipping.state || ""} ${shipping.postalCode || ""}<br/>
+          ${shipping.streetAddress || shipping.address}<br/>
+          ${[shipping.city, shipping.state, shipping.postalCode].filter(Boolean).join(", ")}${[shipping.city, shipping.state, shipping.postalCode].some(Boolean) ? "<br/>" : ""}
           ${shipping.country || "United States"}
         </div>
       </div>`

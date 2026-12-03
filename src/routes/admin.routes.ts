@@ -13,6 +13,8 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as contactService from "../services/contact.service.js";
+import * as stripeService from "../services/stripe.service.js";
+import * as fedexService from "../services/fedex.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
@@ -461,6 +463,38 @@ router.get("/settings", async (req, res, next) => {
       (req.headers.referer as string) ||
       "";
     res.json(await catalogService.getStoreSettings(origin));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/shipping/fedex-status", async (req, res, next) => {
+  try {
+    const rawStore =
+      (req.query.type as string) ||
+      (req.query.store as string) ||
+      (req.headers["x-store-origin"] as string) ||
+      (req.headers["x-store-type"] as string) ||
+      (req.headers.origin as string) ||
+      "powerline";
+    const storeId = stripeService.resolveStore(rawStore, req.headers.origin as string);
+    res.json(fedexService.getFedExStatus(storeId));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/shipping/fedex-test", async (req, res, next) => {
+  try {
+    const rawStore =
+      (req.query.type as string) ||
+      (req.query.store as string) ||
+      (req.headers["x-store-origin"] as string) ||
+      (req.headers["x-store-type"] as string) ||
+      (req.headers.origin as string) ||
+      "powerline";
+    const storeId = stripeService.resolveStore(rawStore, req.headers.origin as string);
+    res.json(await fedexService.testFedExConnection(storeId));
   } catch (e) {
     next(e);
   }

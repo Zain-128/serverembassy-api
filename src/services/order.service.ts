@@ -14,6 +14,7 @@ import { AppError, mapDoc } from "../lib/errors.js";
 import { paginate, totalPagesOf, type PaginationQuery } from "../lib/paginate.js";
 import * as couponService from "./coupon.service.js";
 import * as stripeService from "./stripe.service.js";
+import * as fedexService from "./fedex.service.js";
 import { sendOrderAlert, sendQuoteAlert } from "./email.service.js";
 
 const ORDER_NUMBER_BASE = 1000;
@@ -115,7 +116,10 @@ export async function createOrder(input: CheckoutInput) {
     }
   }
 
-  const settings = await StoreSettings.findOne({ key: "default" });
+  const settingsKey = storeType === "serverembassy" ? "serverembassy" : "default";
+  const settings =
+    (await StoreSettings.findOne({ key: settingsKey })) ||
+    (await StoreSettings.findOne({ key: "default" }));
   const threshold = settings?.freeShippingThreshold ?? 199;
   const taxRate = settings?.taxRate ?? 0.07;
 
@@ -219,7 +223,21 @@ export async function createOrder(input: CheckoutInput) {
     };
   });
 
-  const shippingCost = subtotal >= threshold ? 0 : 14.99;
+  const storeId = stripeService.resolveStore(storeType);
+  const resolvedShipping = await fedexService.resolveOrderShipping({
+    store: storeId,
+    subtotal,
+    freeShippingThreshold: threshold,
+    items: lineItems.map((li) => ({
+      sku: li.sku,
+      title: li.title,
+      qty: li.qty,
+      weightLbs: li.weightLbs,
+    })),
+    shippingAddress: input.shippingAddress as fedexService.ShippingAddressInput,
+    shippingMethodCode: input.shippingMethodCode,
+  });
+  const shippingCost = resolvedShipping.shippingCost;
 
   let discount = 0;
   if (input.couponCode) {
@@ -250,7 +268,7 @@ export async function createOrder(input: CheckoutInput) {
     let paymentStatus: "paid" | "authorized" | "pending" = "pending";
     if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
       if (input.paymentIntentId) {
-        const intent = await stripeService.retrievePaymentIntent(input.paymentIntentId);
+        const intent = await stripeService.retrievePaymentIntent(input.paymentIntentId, storeId);
         const isAmountValid =
           intent &&
           intent.amount >= expectedAmountInCents &&
@@ -275,7 +293,8 @@ export async function createOrder(input: CheckoutInput) {
       paymentMethod: input.paymentMethod,
       paymentStatus,
       paymentIntentId: input.paymentIntentId ?? "",
-      shippingMethodCode: input.shippingMethodCode,
+      shippingMethodCode: resolvedShipping.shippingMethodCode,
+      shippingMethodName: resolvedShipping.shippingMethodName,
       couponCode: input.couponCode,
       subtotal,
       discount,
@@ -328,7 +347,7 @@ export async function createOrder(input: CheckoutInput) {
     }
     if (input.paymentIntentId && (input.paymentMethod === "stripe" || input.paymentMethod === "card")) {
       try {
-        await stripeService.refundPaymentIntent(input.paymentIntentId);
+        await stripeService.refundPaymentIntent(input.paymentIntentId, storeId);
       } catch (refundErr) {
         console.error("Auto-refund failed on order creation error:", refundErr);
       }

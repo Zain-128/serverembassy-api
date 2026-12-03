@@ -222,6 +222,7 @@ const orderSchema = new Schema(
     total: { type: Number, default: 0 },
     couponCode: String,
     shippingMethodCode: String,
+    shippingMethodName: String,
     billingAddress: { type: Schema.Types.Mixed, default: {} },
     shippingAddress: { type: Schema.Types.Mixed, default: {} },
     notes: String,

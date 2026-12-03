@@ -1,13 +1,118 @@
 import express, { Router } from "express";
 import { z } from "zod";
-import { NewsletterSubscriber, Order } from "../models/index.js";
+import { isValidObjectId } from "mongoose";
+import { NewsletterSubscriber, Order, Product } from "../models/index.js";
 import * as orderService from "../services/order.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
+import * as fedexService from "../services/fedex.service.js";
+import * as catalogService from "../services/catalog.service.js";
 import { validateBody } from "../middleware/validate.js";
 import { generateSignedUrl, verifySignedUrl } from "../lib/signedUrl.js";
+import { AppError } from "../lib/errors.js";
 
 const router = Router();
+
+router.post(
+  "/shipping-rates",
+  validateBody(
+    z.object({
+      items: z
+        .array(
+          z.object({
+            productId: z.string().optional(),
+            sku: z.string().optional(),
+            qty: z.number().int().positive().optional(),
+            quantity: z.number().int().positive().optional(),
+          }),
+        )
+        .min(1, "Cart cannot be empty"),
+      shippingAddress: z
+        .object({
+          streetAddress: z.string().optional(),
+          address: z.string().optional(),
+          city: z.string().optional(),
+          state: z.string().optional(),
+          postalCode: z.string().optional(),
+          zip: z.string().optional(),
+          country: z.string().optional(),
+          residential: z.boolean().optional(),
+        })
+        .optional()
+        .default({}),
+      store: z.string().optional(),
+      type: z.string().optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      const rawStore =
+        req.body.type ||
+        req.body.store ||
+        (req.headers["x-store-type"] as string) ||
+        (req.headers["x-store-origin"] as string) ||
+        (req.headers.origin as string) ||
+        "powerline";
+      const storeId = stripeService.resolveStore(rawStore, req.headers.origin as string);
+
+      const mongoIds = req.body.items
+        .map((i: any) => i.productId)
+        .filter((id: unknown): id is string => typeof id === "string" && isValidObjectId(id));
+      const skus = req.body.items
+        .map((i: any) => (typeof i.sku === "string" ? i.sku.trim() : ""))
+        .filter(Boolean);
+
+      const orConditions: Record<string, unknown>[] = [];
+      if (mongoIds.length) orConditions.push({ _id: { $in: mongoIds } });
+      if (skus.length) orConditions.push({ sku: { $in: skus } });
+
+      const products = orConditions.length
+        ? await Product.find({ status: "published", $or: orConditions })
+        : [];
+      const productById = new Map(products.map((p) => [String(p._id), p]));
+      const productBySku = new Map(products.map((p) => [p.sku.toLowerCase(), p]));
+
+      let subtotal = 0;
+      const shippingItems: fedexService.ShippingItemInput[] = [];
+
+      for (const item of req.body.items) {
+        let p: any = null;
+        if (item.productId && isValidObjectId(item.productId)) {
+          p = productById.get(String(item.productId));
+        }
+        if (!p && item.sku) {
+          p = productBySku.get(String(item.sku).trim().toLowerCase());
+        }
+        if (!p) {
+          throw new AppError(400, "Invalid catalog item provided for shipping calculation.");
+        }
+        const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
+        subtotal += Number(p.price || 0) * qty;
+        shippingItems.push({
+          sku: p.sku,
+          title: p.title,
+          qty,
+          weightLbs: Number(p.weightLbs) || 1,
+        });
+      }
+
+      const settings = await catalogService.getStoreSettings(storeId);
+      const threshold = Number((settings as any)?.freeShippingThreshold ?? 199);
+
+      const result = await fedexService.getShippingRates({
+        store: storeId,
+        subtotal,
+        freeShippingThreshold: threshold,
+        items: shippingItems,
+        shippingAddress: req.body.shippingAddress,
+      });
+
+      res.json(result);
+    } catch (e) {
+      next(e);
+    }
+  },
+);
 
 router.post(
   "/create-payment-intent",
