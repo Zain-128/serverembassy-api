@@ -5,6 +5,7 @@ import { NewsletterSubscriber, Order, Product } from "../models/index.js";
 import * as orderService from "../services/order.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
+import * as squareService from "../services/square.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import * as catalogService from "../services/catalog.service.js";
 import { validateBody } from "../middleware/validate.js";
@@ -114,6 +115,12 @@ router.post(
   },
 );
 
+// Public settings for the Square card form (no secrets).
+router.get("/square/config", (req, res) => {
+  const raw = (req.query.store as string) || (req.headers["x-store-origin"] as string) || "";
+  res.json(squareService.getPublicSquareConfig(stripeService.resolveStore(raw, req.headers.origin as string)));
+});
+
 router.post(
   "/create-payment-intent",
   validateBody(
@@ -169,6 +176,8 @@ router.post(
         "net_terms",
       ]),
       paymentIntentId: z.string().optional(),
+      squareSourceId: z.string().max(512).optional(),
+      squareVerificationToken: z.string().max(2048).optional(),
       shippingMethodCode: z.string().optional(),
       couponCode: z.string().optional(),
       createAccount: z.boolean().optional(),

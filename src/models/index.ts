@@ -215,6 +215,8 @@ const orderSchema = new Schema(
       enum: ["stripe", "cod", "card", "paypal", "wire", "ach", "purchase_order", "net_terms"],
     },
     paymentIntentId: { type: String, default: "" },
+    /** "stripe" | "square" | "" — which processor paymentIntentId belongs to. */
+    paymentProvider: { type: String, default: "" },
     subtotal: { type: Number, default: 0 },
     discount: { type: Number, default: 0 },
     shippingCost: { type: Number, default: 0 },

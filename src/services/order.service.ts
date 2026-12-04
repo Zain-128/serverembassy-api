@@ -14,6 +14,7 @@ import { AppError, mapDoc } from "../lib/errors.js";
 import { paginate, totalPagesOf, type PaginationQuery } from "../lib/paginate.js";
 import * as couponService from "./coupon.service.js";
 import * as stripeService from "./stripe.service.js";
+import * as squareService from "./square.service.js";
 import * as fedexService from "./fedex.service.js";
 import { sendOrderAlert, sendQuoteAlert } from "./email.service.js";
 
@@ -58,6 +59,9 @@ export type CheckoutInput = {
   customerId?: string;
   paymentMethod: "stripe" | "cod" | "card" | "paypal" | "wire" | "ach" | "purchase_order" | "net_terms";
   paymentIntentId?: string;
+  /** One-time card token from the Square Web Payments SDK. */
+  squareSourceId?: string;
+  squareVerificationToken?: string;
   shippingMethodCode?: string;
   couponCode?: string;
   createAccount?: boolean;
@@ -248,6 +252,8 @@ export async function createOrder(input: CheckoutInput) {
   const total = subtotal - discount + shippingCost + tax;
 
   const decremented = new Map<string, number>();
+  let squarePaymentId = "";
+  let squareChargedCents = 0;
 
   try {
     for (const item of input.items) {
@@ -266,7 +272,26 @@ export async function createOrder(input: CheckoutInput) {
 
     const expectedAmountInCents = Math.round(total * 100);
     let paymentStatus: "paid" | "authorized" | "pending" = "pending";
-    if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
+    let paymentProvider = "";
+    const orderNumber = await nextOrderNumber(storeType);
+    if (input.paymentMethod === "card" && input.squareSourceId) {
+      // Square: charge here, for the total computed above from catalog prices.
+      const payment = await squareService.chargeCard({
+        store: storeId,
+        sourceId: input.squareSourceId,
+        verificationToken: input.squareVerificationToken,
+        amountCents: expectedAmountInCents,
+        orderNumber,
+        email,
+      });
+      squarePaymentId = payment.id;
+      squareChargedCents = payment.amount_money?.amount ?? expectedAmountInCents;
+      paymentProvider = "square";
+      if (payment.status === "COMPLETED") paymentStatus = "paid";
+      else if (payment.status === "APPROVED") paymentStatus = "authorized";
+      else throw new AppError(402, "Your card payment was not completed. Please try again.");
+    } else if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
+      paymentProvider = input.paymentIntentId ? "stripe" : "";
       if (input.paymentIntentId) {
         const intent = await stripeService.retrievePaymentIntent(input.paymentIntentId, storeId);
         const isAmountValid =
@@ -287,12 +312,13 @@ export async function createOrder(input: CheckoutInput) {
     }
 
     const order = await Order.create({
-      orderNumber: await nextOrderNumber(storeType),
+      orderNumber,
       customerId: input.customerId && isValidObjectId(input.customerId) ? input.customerId : undefined,
       email,
       paymentMethod: input.paymentMethod,
       paymentStatus,
-      paymentIntentId: input.paymentIntentId ?? "",
+      paymentIntentId: squarePaymentId || input.paymentIntentId || "",
+      paymentProvider,
       shippingMethodCode: resolvedShipping.shippingMethodCode,
       shippingMethodName: resolvedShipping.shippingMethodName,
       couponCode: input.couponCode,
@@ -345,7 +371,13 @@ export async function createOrder(input: CheckoutInput) {
     for (const [productId, qty] of Array.from(decremented.entries())) {
       await Product.updateOne({ _id: productId }, { $inc: { stock: qty } });
     }
-    if (input.paymentIntentId && (input.paymentMethod === "stripe" || input.paymentMethod === "card")) {
+    if (squarePaymentId) {
+      try {
+        await squareService.refundPayment(storeId, squarePaymentId, squareChargedCents, "Order could not be created");
+      } catch (refundErr) {
+        console.error(`Auto-refund of Square payment ${squarePaymentId} failed:`, refundErr);
+      }
+    } else if (input.paymentIntentId && (input.paymentMethod === "stripe" || input.paymentMethod === "card")) {
       try {
         await stripeService.refundPaymentIntent(input.paymentIntentId, storeId);
       } catch (refundErr) {
