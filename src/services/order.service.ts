@@ -95,6 +95,11 @@ export async function createOrder(input: CheckoutInput) {
   const rawStore = input.type || input.store || "powerline";
   const storeType = normalizeStoreType(rawStore);
 
+  // Server Embassy takes card payments only, charged through Square.
+  if (storeType === "serverembassy" && (input.paymentMethod !== "card" || !input.squareSourceId)) {
+    throw new AppError(400, "Server Embassy accepts credit and debit card payments only.");
+  }
+
   // Enforce payment methods for enterprise hardware
   if (input.paymentMethod === "cod" && storeType !== "luckygirl") {
     throw new AppError(
