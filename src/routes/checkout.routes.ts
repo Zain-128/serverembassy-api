@@ -340,6 +340,45 @@ router.get(["/orders/verify-signed", "/orders/:orderNumber/receipt"], async (req
   }
 });
 
+// Square webhook: keeps order payment status in sync (ACH clearing, failures, refunds).
+// Subscribe to payment.updated at https://<api host>/api/square/webhook?store=serverembassy
+router.post("/square/webhook", async (req, res) => {
+  const store = stripeService.resolveStore((req.query.store as string) || "serverembassy");
+  const raw: Buffer | string = (req as any).rawBody || JSON.stringify(req.body ?? {});
+  const fallbackUrl = `https://${req.headers.host}${req.originalUrl}`;
+  const signature = req.headers["x-square-hmacsha256-signature"] as string | undefined;
+  if (!squareService.verifyWebhook(store, signature, fallbackUrl, raw)) {
+    return res.status(401).json({ error: "Invalid signature" });
+  }
+
+  try {
+    const event = req.body as { type?: string; data?: { object?: { payment?: any } } };
+    const payment = event?.data?.object?.payment;
+    if (event?.type?.startsWith("payment.") && payment?.id) {
+      const next = squareService.paymentStatusFromSquare(payment);
+      if (next) {
+        const order = await Order.findOne({ paymentProvider: "square", paymentIntentId: payment.id });
+        // Never move a refunded order back, and never downgrade paid to authorized.
+        const current = order?.paymentStatus;
+        const allowed =
+          order &&
+          current !== next &&
+          current !== "refunded" &&
+          !(current === "paid" && (next === "authorized" || next === "failed"));
+        if (allowed) {
+          order.paymentStatus = next;
+          await order.save();
+          console.log(`Square webhook: order ${order.orderNumber} payment ${current} -> ${next}`);
+        }
+      }
+    }
+    res.json({ received: true });
+  } catch (err) {
+    console.error("Square webhook handling failed:", err);
+    res.status(500).json({ error: "Webhook handling failed" });
+  }
+});
+
 router.post("/stripe/webhook", express.raw({ type: "application/json" }), async (req, res) => {
   const sig = req.headers["stripe-signature"];
   if (!sig) {

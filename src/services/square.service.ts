@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { AppError } from "../lib/errors.js";
 import type { StoreId } from "./stripe.service.js";
 
@@ -14,6 +14,8 @@ import type { StoreId } from "./stripe.service.js";
  *   <PREFIX>SQUARE_APPLICATION_ID  public, used by the browser SDK
  *   <PREFIX>SQUARE_LOCATION_ID     public
  *   <PREFIX>SQUARE_ENVIRONMENT     "production" or "sandbox" (default sandbox)
+ *   <PREFIX>SQUARE_WEBHOOK_SIGNATURE_KEY  secret, from the webhook subscription
+ *   <PREFIX>SQUARE_WEBHOOK_URL     the exact notification URL registered with Square
  */
 
 const SQUARE_VERSION = "2025-01-23";
@@ -129,4 +131,43 @@ export async function refundPayment(store: StoreId, paymentId: string, amountCen
     amount_money: { amount: amountCents, currency: "USD" },
     reason: reason.slice(0, 192),
   });
+}
+
+/**
+ * Square signs each webhook with HMAC-SHA256(signature key, notification URL + raw body),
+ * base64-encoded in the x-square-hmacsha256-signature header. The URL must be byte-for-byte
+ * the one registered on the subscription.
+ */
+export function verifyWebhook(store: StoreId, signature: string | undefined, fallbackUrl: string, rawBody: Buffer | string) {
+  const p = PREFIX[store] ?? "";
+  const key = (process.env[`${p}SQUARE_WEBHOOK_SIGNATURE_KEY`] || "").trim();
+  if (!key || !signature) return false;
+  const url = (process.env[`${p}SQUARE_WEBHOOK_URL`] || "").trim() || fallbackUrl;
+  const expected = createHmac("sha256", key).update(url + rawBody.toString()).digest("base64");
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Maps a Square payment to our order paymentStatus, or null when nothing should change. */
+export function paymentStatusFromSquare(payment: {
+  status?: string;
+  total_money?: { amount?: number };
+  amount_money?: { amount?: number };
+  refunded_money?: { amount?: number };
+}): "paid" | "authorized" | "failed" | "refunded" | null {
+  const total = payment.total_money?.amount ?? payment.amount_money?.amount ?? 0;
+  const refunded = payment.refunded_money?.amount ?? 0;
+  if (total > 0 && refunded >= total) return "refunded";
+  switch (payment.status) {
+    case "COMPLETED":
+      return "paid";
+    case "APPROVED":
+      return "authorized";
+    case "FAILED":
+    case "CANCELED":
+      return "failed";
+    default:
+      return null; // PENDING: still clearing
+  }
 }
