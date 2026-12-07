@@ -462,7 +462,17 @@ export async function getOrder(id: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Order not found");
   const doc = await Order.findById(id);
   if (!doc) throw new AppError(404, "Order not found");
-  return mapDoc(doc);
+  const order = mapDoc(doc) as ReturnType<typeof mapDoc> & {
+    items?: Array<{ productId?: unknown; productSlug?: string }>;
+  };
+  // Attach each product's current slug so the admin can link to its storefront page.
+  const ids = (order.items ?? []).map((i) => String(i.productId ?? "")).filter(isValidObjectId);
+  if (ids.length) {
+    const products = await Product.find({ _id: { $in: ids } }, { slug: 1 }).lean();
+    const slugById = new Map(products.map((p) => [String(p._id), p.slug as string]));
+    order.items = (order.items ?? []).map((i) => ({ ...i, productSlug: slugById.get(String(i.productId)) ?? "" }));
+  }
+  return order;
 }
 
 export async function getOrderByOrderNumber(orderNumber: string) {
