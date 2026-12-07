@@ -68,12 +68,29 @@ export function createApp() {
     }),
   );
 
+  // The storefronts render pages on the same server and call this API from
+  // there, so every visitor's page view arrives from the server's own IP.
+  // Counting those against one 300/15min bucket 429s the whole site (product
+  // pages then 404). Requests from loopback or RATE_LIMIT_SKIP_IPS are exempt;
+  // real visitors are still limited per IP.
+  const skipIps = new Set(
+    ["127.0.0.1", "::1", "::ffff:127.0.0.1"].concat(
+      (process.env.RATE_LIMIT_SKIP_IPS ?? "")
+        .split(",")
+        .map((ip) => ip.trim())
+        .filter(Boolean),
+    ),
+  );
+  const isInternal = (ip?: string) => !!ip && (skipIps.has(ip) || skipIps.has(ip.replace(/^::ffff:/, "")));
+
   app.use(
     rateLimit({
       windowMs: 15 * 60 * 1000,
       max: env.isDev ? 1000 : 300,
       standardHeaders: true,
       legacyHeaders: false,
+      // req.ip is the real client (trust proxy 1); the socket is always nginx on loopback.
+      skip: (req) => isInternal(req.ip),
     }),
   );
 
