@@ -64,6 +64,8 @@ const FEDEX_PRODUCTION_URL = "https://apis.fedex.com";
 const FEDEX_SANDBOX_URL = "https://apis-sandbox.fedex.com";
 const STANDARD_FALLBACK_RATE = 14.99;
 const MAX_PARCEL_WEIGHT_LBS = 150;
+/** Server Embassy: free ground shipping on US orders up to this cart weight. */
+export const FREE_GROUND_MAX_LBS = 10;
 const QUOTE_CACHE_TTL_MS = 15 * 60 * 1000;
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
@@ -386,7 +388,8 @@ function parseFedExReplyDetails(
 
   const rates = Array.from(byCode.values());
 
-  // Apply Server Embassy Free Ground Shipping policy ($0 for ground over threshold on US domestic orders)
+  // Apply the free ground policy (Server Embassy: by cart weight; others: over the $ threshold)
+  const freeNote = threshold > 0 ? `Free over $${threshold}` : `Free up to ${FREE_GROUND_MAX_LBS} lbs`;
   if (freeShippingUnlocked) {
     const groundIdx = rates.findIndex(
       (r) => r.code === "FEDEX_GROUND" || r.code === "GROUND_HOME_DELIVERY",
@@ -398,13 +401,13 @@ function parseFedExReplyDetails(
         originalAmount: ground.amount,
         amount: 0,
         isFree: true,
-        serviceName: `${ground.serviceName} (Free over $${threshold})`,
+        serviceName: `${ground.serviceName} (${freeNote})`,
       };
     } else {
       rates.unshift({
         code: "FREE_GROUND",
         carrier: "FedEx",
-        serviceName: `Free FedEx Ground Shipping (Orders over $${threshold})`,
+        serviceName: `Free FedEx Ground Shipping (${freeNote})`,
         amount: 0,
         currency: "USD",
         isFree: true,
@@ -443,10 +446,16 @@ export async function getShippingRates(params: {
   shippingAddress?: ShippingAddressInput;
 }): Promise<ShippingRatesResult> {
   const totalWeightLbs = computeTotalWeightLbs(params.items);
-  const threshold = params.freeShippingThreshold;
   const countryCode = normalizeCountryCode(params.shippingAddress?.country);
   const isDomesticUS = countryCode === "US";
-  const freeShippingUnlocked = isDomesticUS && params.subtotal > 0 && params.subtotal >= threshold;
+  // Server Embassy offers free ground on US carts up to 10 lbs, at any order value.
+  // A threshold of 0 tells the rate parser and the storefront the offer is by weight.
+  const byWeight = params.store === "serverembassy";
+  const threshold = byWeight ? 0 : params.freeShippingThreshold;
+  const freeShippingUnlocked =
+    isDomesticUS &&
+    params.subtotal > 0 &&
+    (byWeight ? totalWeightLbs <= FREE_GROUND_MAX_LBS : params.subtotal >= threshold);
 
   const cfg = getFedExConfig(params.store);
   if ((params.store !== "serverembassy" && params.store !== "powerline") || !cfg.configured) {
