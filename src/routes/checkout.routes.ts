@@ -180,6 +180,7 @@ router.post(
       squareVerificationToken: z.string().max(2048).optional(),
       shippingMethodCode: z.string().optional(),
       couponCode: z.string().optional(),
+      notes: z.string().max(2000).optional(),
       createAccount: z.boolean().optional(),
       password: z.string().optional(),
       store: z.string().optional(),

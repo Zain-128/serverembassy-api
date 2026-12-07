@@ -64,6 +64,8 @@ export type CheckoutInput = {
   squareVerificationToken?: string;
   shippingMethodCode?: string;
   couponCode?: string;
+  /** Customer's order comment from checkout. */
+  notes?: string;
   createAccount?: boolean;
   password?: string;
   billingAddress?: Record<string, unknown>;
@@ -327,6 +329,7 @@ export async function createOrder(input: CheckoutInput) {
       shippingMethodCode: resolvedShipping.shippingMethodCode,
       shippingMethodName: resolvedShipping.shippingMethodName,
       couponCode: input.couponCode,
+      notes: typeof input.notes === "string" ? input.notes.trim().slice(0, 2000) || undefined : undefined,
       subtotal,
       discount,
       shippingCost,
