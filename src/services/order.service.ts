@@ -97,9 +97,12 @@ export async function createOrder(input: CheckoutInput) {
   const rawStore = input.type || input.store || "powerline";
   const storeType = normalizeStoreType(rawStore);
 
-  // Server Embassy takes card payments only, charged through Square.
-  if (storeType === "serverembassy" && (input.paymentMethod !== "card" || !input.squareSourceId)) {
-    throw new AppError(400, "Server Embassy accepts credit and debit card payments only.");
+  // Server Embassy takes card and ACH bank payments, both charged through Square.
+  if (
+    storeType === "serverembassy" &&
+    ((input.paymentMethod !== "card" && input.paymentMethod !== "ach") || !input.squareSourceId)
+  ) {
+    throw new AppError(400, "Server Embassy accepts card or ACH bank payments only.");
   }
 
   // Enforce payment methods for enterprise hardware
@@ -281,8 +284,9 @@ export async function createOrder(input: CheckoutInput) {
     let paymentStatus: "paid" | "authorized" | "pending" = "pending";
     let paymentProvider = "";
     const orderNumber = await nextOrderNumber(storeType);
-    if (input.paymentMethod === "card" && input.squareSourceId) {
+    if ((input.paymentMethod === "card" || input.paymentMethod === "ach") && input.squareSourceId) {
       // Square: charge here, for the total computed above from catalog prices.
+      // The same call takes a card token or an ACH bank-account token.
       const payment = await squareService.chargeCard({
         store: storeId,
         sourceId: input.squareSourceId,
@@ -296,7 +300,15 @@ export async function createOrder(input: CheckoutInput) {
       paymentProvider = "square";
       if (payment.status === "COMPLETED") paymentStatus = "paid";
       else if (payment.status === "APPROVED") paymentStatus = "authorized";
-      else throw new AppError(402, "Your card payment was not completed. Please try again.");
+      // ACH debits start PENDING and clear in 1–3 business days.
+      else if (payment.status === "PENDING" && input.paymentMethod === "ach") paymentStatus = "pending";
+      else
+        throw new AppError(
+          402,
+          input.paymentMethod === "ach"
+            ? "Your bank payment was not accepted. Please try again or pay by card."
+            : "Your card payment was not completed. Please try again.",
+        );
     } else if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
       paymentProvider = input.paymentIntentId ? "stripe" : "";
       if (input.paymentIntentId) {

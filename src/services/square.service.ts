@@ -93,7 +93,7 @@ function friendlyError(err?: SquareError) {
     case "VERIFY_AVS_FAILURE":
       return "Your bank could not verify the card details. Please check them and try again.";
     default:
-      return err?.detail ? `Card payment failed: ${err.detail}` : "Card payment failed. Please try again.";
+      return err?.detail ? `Payment failed: ${err.detail}` : "Payment failed. Please try again.";
   }
 }
 
