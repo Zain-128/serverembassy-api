@@ -99,6 +99,43 @@ const FRIENDLY_SERVICE_NAMES: Record<string, string> = {
   INTERNATIONAL_PRIORITY: "FedEx International Priority",
 };
 
+/**
+ * Server Embassy (US) offers exactly these FedEx services, matching its
+ * Merchant Center shipping settings. Without working FedEx credentials they
+ * are priced as base + per-lb estimates; each can be overridden on the server
+ * with SERVEREMBASSY_SHIP_<CODE>_BASE / SERVEREMBASSY_SHIP_<CODE>_PER_LB.
+ */
+const SE_EXPRESS_SERVICES: Array<{ code: string; name: string; transit: string; base: number; perLb: number }> = [
+  { code: "FEDEX_EXPRESS_SAVER", name: "FedEx Express Saver", transit: "3 business days", base: 29.99, perLb: 1.5 },
+  { code: "FEDEX_2_DAY", name: "FedEx 2Day", transit: "2 business days", base: 39.99, perLb: 2.5 },
+  { code: "STANDARD_OVERNIGHT", name: "FedEx Standard Overnight", transit: "Next business day by end of day", base: 69.99, perLb: 4 },
+  { code: "PRIORITY_OVERNIGHT", name: "FedEx Priority Overnight", transit: "Next business day by 10:30 AM", base: 84.99, perLb: 5 },
+  { code: "FIRST_OVERNIGHT", name: "FedEx First Overnight", transit: "Next business day by 8:00 AM", base: 119.99, perLb: 6 },
+];
+const SE_LIVE_CODES = new Set([
+  "FEDEX_GROUND",
+  "GROUND_HOME_DELIVERY",
+  ...SE_EXPRESS_SERVICES.map((s) => s.code),
+]);
+
+function seFallbackExpressRates(totalWeightLbs: number): ShippingRateOption[] {
+  const lbs = Math.max(1, Math.ceil(totalWeightLbs));
+  return SE_EXPRESS_SERVICES.map((svc) => {
+    const base = Number(process.env[`SERVEREMBASSY_SHIP_${svc.code}_BASE`]) || svc.base;
+    const perLb = Number(process.env[`SERVEREMBASSY_SHIP_${svc.code}_PER_LB`]) || svc.perLb;
+    return {
+      code: svc.code,
+      carrier: "FedEx",
+      serviceName: svc.name,
+      amount: Number((base + perLb * (lbs - 1)).toFixed(2)),
+      currency: "USD",
+      transitDays: svc.transit,
+      isFree: false,
+      isFallback: true,
+    };
+  });
+}
+
 const STORE_FEDEX_DEFAULTS: Record<
   "serverembassy" | "powerline",
   {
@@ -292,6 +329,7 @@ function buildPolicyFallback(params: {
   freeShippingUnlocked: boolean;
   fallbackUsed: boolean;
   message?: string;
+  domesticUS?: boolean;
 }): ShippingRatesResult {
   const rate: ShippingRateOption = params.freeShippingUnlocked
     ? {
@@ -300,6 +338,7 @@ function buildPolicyFallback(params: {
         serviceName: "Free Ground Shipping",
         amount: 0,
         currency: "USD",
+        transitDays: "1–5 business days",
         isFree: true,
         isFallback: params.fallbackUsed,
       }
@@ -309,9 +348,14 @@ function buildPolicyFallback(params: {
         serviceName: "Standard Ground Shipping",
         amount: STANDARD_FALLBACK_RATE,
         currency: "USD",
+        transitDays: "1–5 business days",
         isFree: false,
         isFallback: params.fallbackUsed,
       };
+  const rates = [rate];
+  if (params.store === "serverembassy" && params.domesticUS) {
+    rates.push(...seFallbackExpressRates(params.totalWeightLbs));
+  }
 
   return {
     store: params.store,
@@ -322,7 +366,7 @@ function buildPolicyFallback(params: {
     totalWeightLbs: params.totalWeightLbs,
     freeShippingThreshold: params.threshold,
     freeShippingUnlocked: params.freeShippingUnlocked,
-    rates: [rate],
+    rates,
   };
 }
 
@@ -466,6 +510,7 @@ export async function getShippingRates(params: {
       threshold,
       freeShippingUnlocked,
       fallbackUsed: false,
+      domesticUS: isDomesticUS,
       message:
         params.store === "serverembassy" || params.store === "powerline"
           ? "Live FedEx credentials not configured on server yet — store ground policy rate applied."
@@ -482,6 +527,7 @@ export async function getShippingRates(params: {
       threshold,
       freeShippingUnlocked,
       fallbackUsed: false,
+      domesticUS: isDomesticUS,
       message: "Enter your delivery ZIP / postal code to calculate live FedEx shipping rates.",
     });
   }
@@ -570,7 +616,10 @@ export async function getShippingRates(params: {
       throw new Error("FedEx Rate API returned no rateReplyDetails for destination");
     }
 
-    const rates = parseFedExReplyDetails(replyDetails, freeShippingUnlocked, threshold);
+    let rates = parseFedExReplyDetails(replyDetails, freeShippingUnlocked, threshold);
+    if (params.store === "serverembassy" && isDomesticUS) {
+      rates = rates.filter((r) => r.code === "FREE_GROUND" || SE_LIVE_CODES.has(r.code));
+    }
     if (rates.length === 0) {
       throw new Error("FedEx Rate API returned no usable USD rate quotes");
     }
@@ -599,7 +648,11 @@ export async function getShippingRates(params: {
       threshold,
       freeShippingUnlocked,
       fallbackUsed: true,
-      message: "Live FedEx quotes temporarily unavailable for this address — standard ground rate applied.",
+      domesticUS: isDomesticUS,
+      message:
+        params.store === "serverembassy" && isDomesticUS
+          ? "Delivery times are business-day estimates from the day your order ships."
+          : "Live FedEx quotes temporarily unavailable for this address — standard ground rate applied.",
     });
   }
 }
