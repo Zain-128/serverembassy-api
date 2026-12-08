@@ -16,11 +16,23 @@ import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
+import { AppError } from "../lib/errors.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
 const router = Router();
 
 router.use(requireAuth, requireStaff());
+
+/**
+ * "uploader" staff may only upload product data. Every other admin endpoint
+ * (orders, customers, settings, deletes, edits...) is refused for them.
+ */
+const UPLOADER_ALLOWED: Array<[method: string, path: string]> = [["POST", "/products/import"]];
+router.use((req, _res, next) => {
+  if (req.auth?.role !== "uploader") return next();
+  const ok = UPLOADER_ALLOWED.some(([m, p]) => req.method === m && req.path === p);
+  return ok ? next() : next(new AppError(403, "Your account can only upload product data"));
+});
 
 router.get("/dashboard", async (req, res, next) => {
   try {
@@ -215,7 +227,7 @@ router.delete(
 
 router.post(
   "/products/import",
-  requireStaff(["super_admin", "admin", "catalog"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
   validateBody(
     z.object({
       rows: z.array(

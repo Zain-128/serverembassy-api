@@ -7,6 +7,8 @@ export const STAFF_ROLES = [
   "sales",
   "finance",
   "content",
+  // Data entry only: may upload product data (bulk import) and nothing else.
+  "uploader",
 ] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
