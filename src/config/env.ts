@@ -5,6 +5,10 @@ const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().default(4000),
   MONGODB_URI: z.string().min(1),
+  /** Folder for admin image uploads; must survive deploys. */
+  UPLOAD_DIR: z.string().optional(),
+  /** Public origin of this API, used to build upload URLs (e.g. https://api.example.com). */
+  PUBLIC_API_URL: z.string().optional(),
   JWT_SECRET: z.string().min(16),
   JWT_EXPIRES_IN: z.string().default("7d"),
   CORS_ORIGINS: z.string().default("http://localhost:3000"),

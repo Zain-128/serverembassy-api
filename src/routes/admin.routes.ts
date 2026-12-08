@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { z } from "zod";
 import {
   PUBLISH_STATUSES,
@@ -13,11 +13,13 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
+import * as uploadService from "../services/upload.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
+import { env } from "../config/env.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
 const router = Router();
@@ -25,11 +27,12 @@ const router = Router();
 router.use(requireAuth, requireStaff());
 
 /**
- * "uploader" staff manage products only: upload, list, open, add, edit and
- * delete products, reading the categories and brands the product form needs.
- * Every other admin endpoint (orders, customers, settings, coupons...) is refused.
+ * Limited staff. "uploader" manages products only: upload, list, open, add, edit
+ * and delete, reading the categories and brands the product form needs.
+ * "editor" gets the same plus the blog and image uploads. Every other admin
+ * endpoint (orders, customers, settings, coupons, dashboard...) is refused.
  */
-const UPLOADER_ALLOWED: Array<[method: string, path: RegExp]> = [
+const PRODUCT_ROUTES: Array<[method: string, path: RegExp]> = [
   ["POST", /^\/products\/import$/],
   ["GET", /^\/products$/],
   ["POST", /^\/products$/],
@@ -39,10 +42,23 @@ const UPLOADER_ALLOWED: Array<[method: string, path: RegExp]> = [
   ["GET", /^\/categories\/all$/],
   ["GET", /^\/brands$/],
 ];
+const BLOG_ROUTES: Array<[method: string, path: RegExp]> = [
+  ["GET", /^\/blog$/],
+  ["POST", /^\/blog$/],
+  ["GET", /^\/blog\/[^/]+$/],
+  ["PATCH", /^\/blog\/[^/]+$/],
+  ["DELETE", /^\/blog\/[^/]+$/],
+  ["POST", /^\/uploads$/],
+];
+const LIMITED_ROLES: Record<string, Array<[string, RegExp]>> = {
+  uploader: PRODUCT_ROUTES,
+  editor: [...PRODUCT_ROUTES, ...BLOG_ROUTES],
+};
 router.use((req, _res, next) => {
-  if (req.auth?.role !== "uploader") return next();
-  const ok = UPLOADER_ALLOWED.some(([m, p]) => req.method === m && p.test(req.path));
-  return ok ? next() : next(new AppError(403, "Your account can only manage products"));
+  const allowed = LIMITED_ROLES[req.auth?.role ?? ""];
+  if (!allowed) return next();
+  const ok = allowed.some(([m, p]) => req.method === m && p.test(req.path));
+  return ok ? next() : next(new AppError(403, "Your account can't open this section"));
 });
 
 router.get("/dashboard", async (req, res, next) => {
@@ -184,7 +200,7 @@ router.get("/products/:id", async (req, res, next) => {
 
 router.post(
   "/products",
-  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]),
   validateBody(productBody),
   async (req, res, next) => {
     try {
@@ -205,7 +221,7 @@ router.post(
 
 router.patch(
   "/products/:id",
-  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]),
   validateBody(productBody.partial()),
   async (req, res, next) => {
     try {
@@ -225,7 +241,7 @@ router.patch(
 
 router.delete(
   "/products/:id",
-  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]),
   async (req, res, next) => {
     try {
       await productService.deleteProduct(req.params.id as string);
@@ -238,7 +254,7 @@ router.delete(
 
 router.post(
   "/products/import",
-  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]),
   validateBody(
     z.object({
       rows: z.array(
@@ -737,7 +753,23 @@ const blogFields = z.object({
   published: z.boolean(),
   publishedAt: z.union([z.string().datetime({ offset: true }), z.null()]),
 });
-const blogEditors = requireStaff(["super_admin", "admin", "content"]);
+const blogEditors = requireStaff(["super_admin", "admin", "content", "editor"]);
+
+// Image upload for the blog editor: the raw image file is the request body.
+router.post(
+  "/uploads",
+  blogEditors,
+  express.raw({ type: () => true, limit: uploadService.MAX_UPLOAD_BYTES }),
+  async (req, res, next) => {
+    try {
+      const filePath = await uploadService.saveImage(req.body);
+      const origin = env.PUBLIC_API_URL?.replace(/\/$/, "") || `${req.protocol}://${req.get("host")}`;
+      res.status(201).json({ url: `${origin}${filePath}`, path: filePath });
+    } catch (e) {
+      next(e);
+    }
+  },
+);
 
 router.get("/blog", validateQuery(z.object({ store: z.string().optional() })), async (req, res, next) => {
   try {

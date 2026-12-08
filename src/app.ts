@@ -5,6 +5,7 @@ import compression from "compression";
 import rateLimit from "express-rate-limit";
 import { env } from "./config/env.js";
 import { AppError } from "./lib/errors.js";
+import { UPLOAD_DIR } from "./services/upload.service.js";
 import { errorHandler, notFound } from "./middleware/error-handler.js";
 import authRoutes from "./routes/auth.routes.js";
 import storeRoutes from "./routes/store.routes.js";
@@ -16,6 +17,16 @@ export function createApp() {
   const app = express();
 
   app.set("trust proxy", 1);
+  // Admin-uploaded images, embedded by the storefronts on other origins.
+  app.use(
+    "/uploads",
+    (_req, res, next) => {
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      next();
+    },
+    express.static(UPLOAD_DIR, { maxAge: "365d", immutable: true, index: false, dotfiles: "deny" }),
+  );
   app.use(helmet());
   app.use(compression());
   app.use(
