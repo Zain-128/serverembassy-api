@@ -167,6 +167,34 @@ const bannerSchema = new Schema(
   { timestamps: true },
 );
 
+const blogFaqSchema = new Schema(
+  { question: { type: String, required: true }, answer: { type: String, required: true } },
+  { _id: false },
+);
+
+/** Blog article, written in the admin panel. `body` is Markdown. */
+const blogPostSchema = new Schema(
+  {
+    slug: { type: String, required: true },
+    store: { type: String, default: "serverembassy", index: true },
+    title: { type: String, required: true },
+    /** <title> tag; the storefront appends the site name. */
+    metaTitle: { type: String, default: "" },
+    /** Meta description. */
+    description: { type: String, default: "" },
+    excerpt: { type: String, default: "" },
+    topic: { type: String, default: "" },
+    coverImage: { type: String, default: "" },
+    author: { type: String, default: "Server Embassy Team" },
+    body: { type: String, default: "" },
+    faqs: { type: [blogFaqSchema], default: [] },
+    published: { type: Boolean, default: false, index: true },
+    publishedAt: { type: Date },
+  },
+  { timestamps: true },
+);
+blogPostSchema.index({ store: 1, slug: 1 }, { unique: true });
+
 const cmsPageSchema = new Schema(
   {
     slug: { type: String, required: true, unique: true },
@@ -338,6 +366,7 @@ export const Category = model("Category", categorySchema);
 export const Product = model("Product", productSchema);
 export const Banner = model("Banner", bannerSchema);
 export const CmsPage = model("CmsPage", cmsPageSchema);
+export const BlogPost = model("BlogPost", blogPostSchema);
 export const Order = model("Order", orderSchema);
 export const Customer = model("Customer", customerSchema);
 export const Quote = model("Quote", quoteSchema);

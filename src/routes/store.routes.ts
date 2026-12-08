@@ -5,6 +5,7 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
+import * as blogService from "../services/blog.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
 import { requireAuth, requireCustomer } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
@@ -174,6 +175,39 @@ router.get("/settings", async (req, res, next) => {
       (req.headers.referer as string) ||
       "";
     res.json(await catalogService.getStoreSettings(origin));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---- Blog (published posts only) ----
+const blogListQuery = z.object({
+  store: z.string().max(40).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+});
+
+router.get("/blog", validateQuery(blogListQuery), async (req, res, next) => {
+  try {
+    const q = req.query as z.infer<typeof blogListQuery>;
+    res.json(await blogService.listPublished(q.store || "serverembassy", { page: q.page, limit: q.limit }));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Must stay above "/blog/:slug".
+router.get("/blog/sitemap", validateQuery(blogListQuery), async (req, res, next) => {
+  try {
+    res.json(await blogService.listSitemap((req.query.store as string) || "serverembassy"));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/blog/:slug", validateQuery(blogListQuery), async (req, res, next) => {
+  try {
+    res.json(await blogService.getPublishedBySlug((req.query.store as string) || "serverembassy", req.params.slug as string));
   } catch (e) {
     next(e);
   }

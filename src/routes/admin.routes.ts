@@ -12,6 +12,7 @@ import * as productService from "../services/product.service.js";
 import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
+import * as blogService from "../services/blog.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
@@ -680,6 +681,65 @@ router.delete(
     }
   },
 );
+
+// ---- Blog ----
+const blogFields = z.object({
+  slug: z.string().max(120),
+  store: z.string().max(40),
+  title: z.string().min(1).max(200),
+  metaTitle: z.string().max(120),
+  description: z.string().max(320),
+  excerpt: z.string().max(400),
+  topic: z.string().max(60),
+  coverImage: z.string().max(500),
+  author: z.string().max(120),
+  body: z.string().max(200_000),
+  faqs: z.array(z.object({ question: z.string().min(1), answer: z.string().min(1) })).max(20),
+  published: z.boolean(),
+  publishedAt: z.union([z.string().datetime({ offset: true }), z.null()]),
+});
+const blogEditors = requireStaff(["super_admin", "admin", "content"]);
+
+router.get("/blog", validateQuery(z.object({ store: z.string().optional() })), async (req, res, next) => {
+  try {
+    res.json(await blogService.listAll(req.query.store as string | undefined));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/blog/:id", async (req, res, next) => {
+  try {
+    res.json(await blogService.getById(req.params.id as string));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/blog", blogEditors, validateBody(blogFields.partial().extend({ title: z.string().min(1).max(200) })), async (req, res, next) => {
+  try {
+    res.status(201).json(await blogService.createPost(req.body));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.patch("/blog/:id", blogEditors, validateBody(blogFields.partial()), async (req, res, next) => {
+  try {
+    res.json(await blogService.updatePost(req.params.id as string, req.body));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.delete("/blog/:id", blogEditors, async (req, res, next) => {
+  try {
+    await blogService.deletePost(req.params.id as string);
+    res.status(204).send();
+  } catch (e) {
+    next(e);
+  }
+});
 
 router.get("/coupons", async (_req, res, next) => {
   try {
