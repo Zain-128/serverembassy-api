@@ -15,6 +15,7 @@ import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as uploadService from "../services/upload.service.js";
 import * as productExport from "../services/product-export.service.js";
+import * as productImport from "../services/product-import.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
@@ -35,8 +36,8 @@ router.use(requireAuth, requireStaff());
  * endpoint (orders, customers, settings, coupons, dashboard...) is refused.
  */
 const PRODUCT_ROUTES: Array<[method: string, path: RegExp]> = [
-  ["POST", /^\/products\/import$/],
-  ["POST", /^\/products\/(bulk-delete|export)$/],
+  ["POST", /^\/products\/import(\/check)?$/],
+  ["POST", /^\/products\/(bulk-delete|bulk-update|export)$/],
   ["GET", /^\/products$/],
   ["POST", /^\/products$/],
   ["GET", /^\/products\/[^/]+$/],
@@ -209,6 +210,7 @@ router.post(
     try {
       const { dealEndsAt, ...rest } = req.body;
       const store = rest.type || rest.store || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "powerline";
+      await productImport.assertMpnFree(rest.mpn);
       const product = await productService.createProduct({
         ...rest,
         store,
@@ -229,6 +231,12 @@ router.patch(
   async (req, res, next) => {
     try {
       const { dealEndsAt, ...rest } = req.body;
+      if (rest.mpn !== undefined) {
+        const current = await productService.getProductById(req.params.id as string);
+        if (productImport.mpnKey((current as { mpn?: string } | null)?.mpn) !== productImport.mpnKey(rest.mpn)) {
+          await productImport.assertMpnFree(rest.mpn, req.params.id as string);
+        }
+      }
       const product = await productService.updateProduct(req.params.id as string, {
         ...rest,
         ...(dealEndsAt !== undefined
@@ -290,40 +298,89 @@ router.post(
   },
 );
 
+const feedCell = z.union([z.string(), z.number()]).optional();
+const feedRow = z.object({
+  id: feedCell,
+  title: feedCell,
+  description: feedCell,
+  link: feedCell,
+  price: feedCell,
+  salePrice: feedCell,
+  brand: feedCell,
+  condition: feedCell,
+  gtin: feedCell,
+  imageLink: feedCell,
+  mpn: feedCell,
+  productType: feedCell,
+  quantity: feedCell,
+  shipping: feedCell,
+  tax: feedCell,
+  availability: feedCell,
+  googleProductCategory: feedCell,
+  shippingWeight: feedCell,
+  customLabel0: feedCell,
+});
+
+// Rows keyed on MPN. mode: create (new MPNs only), update (existing only), upsert (both).
 router.post(
   "/products/import",
-  requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]),
+  productManagers,
   validateBody(
     z.object({
-      rows: z.array(
-        z.object({
-          id: z.string(),
-          title: z.string(),
-          description: z.string().optional(),
-          link: z.string().optional(),
-          price: z.union([z.string(), z.number()]).optional(),
-          salePrice: z.union([z.string(), z.number()]).optional(),
-          brand: z.string().optional(),
-          condition: z.string().optional(),
-          gtin: z.string().optional(),
-          imageLink: z.string().optional(),
-          mpn: z.string().optional(),
-          productType: z.string().optional(),
-          quantity: z.union([z.string(), z.number()]).optional(),
-          shipping: z.string().optional(),
-          tax: z.string().optional(),
-          availability: z.string().optional(),
-          googleProductCategory: z.string().optional(),
-          shippingWeight: z.union([z.string(), z.number()]).optional(),
-          customLabel0: z.string().optional(),
-        }),
-      ),
+      rows: z.array(feedRow).max(1000),
+      mode: z.enum(["create", "update", "upsert"]).default("upsert"),
     }),
   ),
   async (req, res, next) => {
     try {
-      const store = (req.query.type as string) || (req.query.store as string) || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || undefined;
-      res.json(await productService.bulkUpsertProducts(req.body.rows, store, store));
+      const store = (req.query.type as string) || (req.query.store as string) || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "serverembassy";
+      res.json(await productImport.importProducts(req.body.rows, req.body.mode, store));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+// Which MPNs already exist, so the admin can show new vs existing before importing.
+router.post(
+  "/products/import/check",
+  productManagers,
+  validateBody(z.object({ mpns: z.array(z.string().max(200)).max(5000) })),
+  async (req, res, next) => {
+    try {
+      res.json(await productImport.checkMpns(req.body.mpns));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+// Same change applied to the selected products.
+router.post(
+  "/products/bulk-update",
+  productManagers,
+  validateBody(
+    z.object({
+      ids: bulkIds,
+      set: z
+        .object({
+          status: z.enum(PUBLISH_STATUSES).optional(),
+          stock: z.number().int().min(0).max(1_000_000).optional(),
+          condition: z.enum(PRODUCT_CONDITIONS).optional(),
+          categoryId: z.string().optional(),
+          brandId: z.string().optional(),
+          featured: z.boolean().optional(),
+          warranty: z.string().max(80).optional(),
+          weightLbs: z.number().min(0).max(10_000).optional(),
+          price: z.number().min(0).max(10_000_000).optional(),
+          pricePercent: z.number().min(-90).max(500).optional(),
+        })
+        .strict(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await productImport.bulkEditProducts(req.body.ids, req.body.set));
     } catch (e) {
       next(e);
     }

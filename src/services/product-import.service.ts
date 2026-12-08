@@ -1,0 +1,472 @@
+import { Types, isValidObjectId, type AnyBulkWriteOperation } from "mongoose";
+import { Brand, Category, Product, PRODUCT_CONDITIONS, PUBLISH_STATUSES } from "../models/index.js";
+import { AppError } from "../lib/errors.js";
+
+/**
+ * Bulk product import keyed on MPN.
+ *
+ * The MPN (manufacturer part number) is the product's identity across the
+ * hardware catalog (every store except Lucky Girl, because the Server Embassy
+ * and Power Line storefronts share those products). A row whose MPN already
+ * exists updates that product; it never creates a second one.
+ *
+ * Modes:
+ *  - "create": add new MPNs only; rows whose MPN exists are skipped.
+ *  - "update": edit existing MPNs only; unknown MPNs are reported, not created.
+ *  - "upsert": both.
+ *
+ * Updates are partial: only columns present in the file with a non-empty cell
+ * are written, so a sheet with just `mpn,price,quantity` changes only those.
+ */
+
+export type ImportMode = "create" | "update" | "upsert";
+
+export type ProductFeedRow = {
+  id?: string;
+  title?: string;
+  description?: string;
+  link?: string;
+  price?: string | number;
+  salePrice?: string | number;
+  brand?: string;
+  condition?: string;
+  gtin?: string;
+  imageLink?: string;
+  mpn?: string;
+  productType?: string;
+  quantity?: string | number;
+  shipping?: string;
+  tax?: string;
+  availability?: string;
+  googleProductCategory?: string;
+  shippingWeight?: string | number;
+  customLabel0?: string;
+};
+
+export type ImportIssue = { mpn: string; error: string };
+
+export type ImportResult = {
+  created: number;
+  updated: number;
+  /** "create" mode: MPN already in the catalog, row left alone. */
+  skippedExisting: number;
+  /** "update" mode: MPN not in the catalog, nothing created. */
+  notFound: ImportIssue[];
+  errors: ImportIssue[];
+};
+
+/** Products that share the hardware catalog (Server Embassy + Power Line). */
+const HARDWARE = { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } };
+
+export const mpnKey = (value: unknown) => String(value ?? "").trim().toUpperCase();
+
+/** Case-insensitive comparison; matches the "mpn_ci" index on products. */
+const CI = { locale: "en", strength: 2 } as const;
+
+type ExistingProduct = {
+  _id: Types.ObjectId;
+  sku: string;
+  mpn?: string;
+  price: number;
+  compareAtPrice?: number;
+};
+
+/**
+ * Existing hardware products for these MPN keys. Matching is case-insensitive;
+ * an older product with no MPN whose SKU equals the MPN counts as a match too.
+ * More than one product on a key is reported as ambiguous.
+ */
+async function findByMpn(keys: string[]) {
+  if (!keys.length) return new Map<string, ExistingProduct[]>();
+  const fields = "sku mpn price compareAtPrice";
+  const [byMpn, bySku] = await Promise.all([
+    Product.find({ ...HARDWARE, mpn: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
+    Product.find({ ...HARDWARE, mpn: { $in: ["", null] }, sku: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
+  ]);
+  const docs = [...byMpn, ...bySku];
+
+  const byKey = new Map<string, ExistingProduct[]>();
+  for (const d of docs) {
+    const key = mpnKey(d.mpn) || mpnKey(d.sku);
+    const list = byKey.get(key) ?? [];
+    if (!list.some((x) => String(x._id) === String(d._id))) list.push(d);
+    byKey.set(key, list);
+  }
+  return byKey;
+}
+
+/** Which of these MPNs already exist (for the pre-import check). */
+export async function checkMpns(mpns: string[]) {
+  const keys = [...new Set(mpns.map(mpnKey).filter(Boolean))];
+  const byKey = await findByMpn(keys);
+  const existing: string[] = [];
+  const ambiguous: Array<{ mpn: string; skus: string[] }> = [];
+  for (const [key, list] of byKey) {
+    existing.push(key);
+    if (list.length > 1) ambiguous.push({ mpn: key, skus: list.map((p) => p.sku) });
+  }
+  return { existing, ambiguous };
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+function clean(value: unknown) {
+  return value == null ? "" : String(value).trim();
+}
+
+function toNumber(value: unknown): number | undefined {
+  const s = clean(value);
+  if (!s) return undefined;
+  const parsed = parseFloat(s.replace(/[^0-9.-]/g, ""));
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function slugify(value: string) {
+  return value
+    .toLowerCase()
+    .trim()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120)
+    .replace(/-+$/g, "");
+}
+
+/** "Network & Accessories" and "network accessories" compare equal. */
+function nameKey(value: string) {
+  return value
+    .toLowerCase()
+    .replace(/&/g, " ")
+    .replace(/\band\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+const escapeRx = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const FEED_CONDITION: Record<string, (typeof PRODUCT_CONDITIONS)[number]> = {
+  new: "new",
+  refurbished: "certified_refurbished",
+  "certified refurbished": "certified_refurbished",
+  certified_refurbished: "certified_refurbished",
+  used: "used",
+};
+
+async function freeValue(field: "sku" | "slug", base: string) {
+  let candidate = base;
+  for (let i = 2; await Product.exists({ [field]: candidate }); i++) candidate = `${base}-${i}`;
+  return candidate;
+}
+
+async function freeSlugFor(model: typeof Brand | typeof Category, base: string) {
+  let candidate = base || "item";
+  for (let i = 2; await model.exists({ slug: candidate }); i++) candidate = `${base || "item"}-${i}`;
+  return candidate;
+}
+
+/** Brand by name (case-insensitive), created when missing. */
+class BrandResolver {
+  private cache = new Map<string, Types.ObjectId>();
+  async resolve(name: string) {
+    const n = clean(name);
+    if (!n) return null;
+    const key = n.toLowerCase();
+    const hit = this.cache.get(key);
+    if (hit) return hit;
+    const found = await Brand.findOne({ name: { $regex: `^${escapeRx(n)}$`, $options: "i" } }).select("_id").lean<{ _id: Types.ObjectId }>();
+    const id = found?._id ?? (await Brand.create({ name: n, slug: await freeSlugFor(Brand, slugify(n)) }))._id;
+    this.cache.set(key, id);
+    return id;
+  }
+}
+
+/**
+ * Category from a "Parent > Child" path, reusing existing categories by a
+ * loose name match so "Network Accessories" finds "Network & Accessories".
+ * A single-segment path ("Solid State Drives") matches that category wherever
+ * it sits in the tree before a new top-level one is made.
+ */
+class CategoryResolver {
+  private all: Array<{ id: Types.ObjectId; key: string; parentId: string }> | null = null;
+  private cache = new Map<string, Types.ObjectId>();
+
+  private async load() {
+    if (!this.all) {
+      const cats = await Category.find().select("name parentId").lean<Array<{ _id: Types.ObjectId; name: string; parentId?: Types.ObjectId | null }>>();
+      this.all = cats.map((c) => ({ id: c._id, key: nameKey(c.name), parentId: c.parentId ? String(c.parentId) : "" }));
+    }
+    return this.all;
+  }
+
+  async resolve(path: string) {
+    const segments = clean(path).split(">").map((s) => s.trim()).filter(Boolean);
+    if (!segments.length) return null;
+    const cacheKey = segments.map(nameKey).join(">");
+    const hit = this.cache.get(cacheKey);
+    if (hit) return hit;
+
+    const all = await this.load();
+    if (segments.length === 1) {
+      const key = nameKey(segments[0]);
+      const anywhere = all.filter((c) => c.key === key);
+      // Prefer a top-level match, else the only match elsewhere in the tree.
+      const pick = anywhere.find((c) => !c.parentId) ?? (anywhere.length === 1 ? anywhere[0] : undefined);
+      if (pick) {
+        this.cache.set(cacheKey, pick.id);
+        return pick.id;
+      }
+    }
+
+    let parent = "";
+    let id: Types.ObjectId | null = null;
+    for (const segment of segments) {
+      const key = nameKey(segment);
+      const found = all.find((c) => c.parentId === parent && c.key === key);
+      if (found) {
+        id = found.id;
+      } else {
+        const created = await Category.create({
+          name: segment,
+          slug: await freeSlugFor(Category, slugify(segment)),
+          parentId: parent ? new Types.ObjectId(parent) : null,
+        });
+        id = created._id as Types.ObjectId;
+        all.push({ id, key, parentId: parent });
+      }
+      parent = String(id);
+    }
+    this.cache.set(cacheKey, id!);
+    return id;
+  }
+}
+
+/* ------------------------------------------------------------------- import */
+
+/**
+ * Fields from a row, only for non-empty cells. `current` (the existing
+ * product) lets a sale_price-only edit keep the regular price.
+ */
+async function fieldsFromRow(
+  row: ProductFeedRow,
+  brands: BrandResolver,
+  categories: CategoryResolver,
+  current?: ExistingProduct,
+) {
+  const set: Record<string, unknown> = {};
+  const unset: Record<string, ""> = {};
+
+  for (const [from, to] of [
+    ["title", "title"],
+    ["description", "description"],
+    ["link", "link"],
+    ["gtin", "gtin"],
+    ["googleProductCategory", "googleProductCategory"],
+    ["customLabel0", "customLabel0"],
+    ["shipping", "shipping"],
+    ["tax", "tax"],
+  ] as const) {
+    const v = clean(row[from]);
+    if (v) set[to] = v;
+  }
+
+  if (clean(row.brand)) set.brandId = await brands.resolve(clean(row.brand));
+  if (clean(row.productType)) set.categoryId = await categories.resolve(clean(row.productType));
+
+  const condition = clean(row.condition).toLowerCase();
+  if (condition) {
+    const mapped = FEED_CONDITION[condition];
+    if (!mapped) throw new Error(`condition "${row.condition}" should be new, refurbished or used`);
+    set.condition = mapped;
+  }
+
+  const price = toNumber(row.price);
+  const sale = toNumber(row.salePrice);
+  if (clean(row.price) && (price == null || price < 0)) throw new Error(`price "${row.price}" is not a number`);
+  if (clean(row.salePrice) && (sale == null || sale < 0)) throw new Error(`sale_price "${row.salePrice}" is not a number`);
+  if (price != null || sale != null) {
+    const regular = price ?? current?.compareAtPrice ?? current?.price;
+    if (regular == null) throw new Error("price is required");
+    const onSale = sale != null && sale < regular;
+    set.price = onSale ? sale : regular;
+    set.isDeal = onSale;
+    if (onSale) set.compareAtPrice = regular;
+    else unset.compareAtPrice = "";
+  }
+
+  const imageLink = clean(row.imageLink);
+  if (imageLink) {
+    set.images = imageLink
+      .split("|")
+      .map((u) => u.trim())
+      .filter(Boolean)
+      .map((url, i) => ({ url, altText: clean(row.title), sortOrder: i, isPrimary: i === 0 }));
+  }
+
+  const quantity = toNumber(row.quantity);
+  if (clean(row.quantity) && quantity == null) throw new Error(`quantity "${row.quantity}" is not a number`);
+  const availability = clean(row.availability).toLowerCase();
+  if (quantity != null) set.stock = Math.max(0, Math.round(quantity));
+  if (availability) {
+    const out = availability.replace(/[_-]/g, " ") === "out of stock";
+    set.status = out ? "draft" : "published";
+    if (out && quantity == null) set.stock = 0;
+  }
+
+  const weight = toNumber(row.shippingWeight);
+  if (weight != null && weight >= 0) set.weightLbs = weight;
+
+  return { set, unset };
+}
+
+export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, store: string): Promise<ImportResult> {
+  const result: ImportResult = { created: 0, updated: 0, skippedExisting: 0, notFound: [], errors: [] };
+  const brands = new BrandResolver();
+  const categories = new CategoryResolver();
+
+  const keys = [...new Set(rows.map((r) => mpnKey(r.mpn)).filter(Boolean))];
+  const existing = await findByMpn(keys);
+  const seen = new Set<string>();
+  const ops: AnyBulkWriteOperation[] = [];
+
+  for (const row of rows) {
+    const rawMpn = clean(row.mpn);
+    const key = mpnKey(rawMpn);
+    try {
+      if (!key) throw new Error("mpn is required");
+      if (seen.has(key)) throw new Error("MPN appears more than once in the file; only the first row was used");
+      seen.add(key);
+
+      const matches = existing.get(key) ?? [];
+      if (matches.length > 1) {
+        throw new Error(`MPN is shared by ${matches.length} products (SKUs ${matches.map((m) => m.sku).join(", ")}); fix that first`);
+      }
+      const current = matches[0];
+
+      if (current) {
+        if (mode === "create") {
+          result.skippedExisting++;
+          continue;
+        }
+        const { set, unset } = await fieldsFromRow(row, brands, categories, current);
+        if (!Object.keys(set).length && !Object.keys(unset).length) continue;
+        ops.push({
+          updateOne: {
+            filter: { _id: current._id },
+            update: { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
+          },
+        });
+        result.updated++;
+        continue;
+      }
+
+      if (mode === "update") {
+        result.notFound.push({ mpn: rawMpn, error: "MPN not in the catalog" });
+        continue;
+      }
+
+      const missing = (["title", "price", "brand", "productType"] as const).filter((f) => !clean(row[f]));
+      if (missing.length) {
+        throw new Error(`new product needs ${missing.map((m) => (m === "productType" ? "product_type" : m)).join(", ")}`);
+      }
+      const { set } = await fieldsFromRow(row, brands, categories);
+      await Product.create({
+        status: "published",
+        stock: 1,
+        ...set,
+        mpn: rawMpn,
+        sku: await freeValue("sku", rawMpn),
+        slug: await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn)),
+        store,
+        type: store,
+      });
+      result.created++;
+    } catch (e) {
+      result.errors.push({ mpn: rawMpn || "(blank)", error: e instanceof Error ? e.message : "Unknown error" });
+    }
+  }
+
+  if (ops.length) await Product.bulkWrite(ops, { ordered: false });
+  return result;
+}
+
+/**
+ * Throws 409 when another hardware product already uses this MPN.
+ * `selfId` is the product being edited.
+ */
+export async function assertMpnFree(mpn: unknown, selfId?: string) {
+  const key = mpnKey(mpn);
+  if (!key) return;
+  const clash = await Product.findOne({
+    ...HARDWARE,
+    mpn: key,
+    ...(selfId && isValidObjectId(selfId) ? { _id: { $ne: new Types.ObjectId(selfId) } } : {}),
+  })
+    .collation(CI)
+    .select("sku title")
+    .lean<{ sku: string; title: string }>();
+  if (clash) throw new AppError(409, `MPN ${key} is already used by ${clash.sku} (${clash.title}).`);
+}
+
+/* -------------------------------------------------------------- bulk edit */
+
+export type BulkEdit = {
+  status?: (typeof PUBLISH_STATUSES)[number];
+  stock?: number;
+  condition?: (typeof PRODUCT_CONDITIONS)[number];
+  categoryId?: string;
+  brandId?: string;
+  featured?: boolean;
+  warranty?: string;
+  weightLbs?: number;
+  /** New selling price for every selected product. */
+  price?: number;
+  /** Or move every price by this percent (e.g. -10 or 5). */
+  pricePercent?: number;
+};
+
+/** Applies the same change to many products. */
+export async function bulkEditProducts(ids: string[], edit: BulkEdit) {
+  const objectIds = ids.filter((id) => isValidObjectId(id)).map((id) => new Types.ObjectId(id));
+  if (!objectIds.length) throw new AppError(400, "No products selected");
+  if (edit.price != null && edit.pricePercent != null) throw new AppError(400, "Set a price or a percent change, not both");
+
+  const set: Record<string, unknown> = {};
+  for (const k of ["status", "stock", "condition", "featured", "warranty", "weightLbs"] as const) {
+    if (edit[k] !== undefined) set[k] = edit[k];
+  }
+  for (const k of ["categoryId", "brandId"] as const) {
+    const v = edit[k];
+    if (v === undefined) continue;
+    if (!isValidObjectId(v)) throw new AppError(400, `Invalid ${k}`);
+    const exists = await (k === "brandId" ? Brand : Category).exists({ _id: v });
+    if (!exists) throw new AppError(400, k === "brandId" ? "Brand not found" : "Category not found");
+    set[k] = new Types.ObjectId(v);
+  }
+
+  const stages: Record<string, unknown>[] = [];
+  if (Object.keys(set).length) stages.push({ $set: set });
+  if (edit.price != null) {
+    const p = Math.round(edit.price * 100) / 100;
+    // A compare-at price that is no longer above the new price is dropped.
+    stages.push({
+      $set: {
+        price: p,
+        compareAtPrice: { $cond: [{ $gt: ["$compareAtPrice", p] }, "$compareAtPrice", "$$REMOVE"] },
+        isDeal: { $gt: ["$compareAtPrice", p] },
+      },
+    });
+  } else if (edit.pricePercent != null) {
+    const f = 1 + edit.pricePercent / 100;
+    stages.push({
+      $set: {
+        price: { $round: [{ $multiply: ["$price", f] }, 2] },
+        compareAtPrice: {
+          $cond: [{ $gt: ["$compareAtPrice", null] }, { $round: [{ $multiply: ["$compareAtPrice", f] }, 2] }, "$$REMOVE"],
+        },
+      },
+    });
+  }
+  if (!stages.length) throw new AppError(400, "Nothing to change");
+
+  const r = await Product.updateMany({ _id: { $in: objectIds } }, stages);
+  return { matched: r.matchedCount, updated: r.modifiedCount };
+}
