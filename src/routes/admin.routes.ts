@@ -25,19 +25,24 @@ const router = Router();
 router.use(requireAuth, requireStaff());
 
 /**
- * "uploader" staff may upload product data and read the product list (with the
- * category list its filter needs). Every other admin endpoint (orders, customers,
- * settings, deletes, edits...) is refused for them.
+ * "uploader" staff manage products only: upload, list, open, add, edit and
+ * delete products, reading the categories and brands the product form needs.
+ * Every other admin endpoint (orders, customers, settings, coupons...) is refused.
  */
-const UPLOADER_ALLOWED: Array<[method: string, path: string]> = [
-  ["POST", "/products/import"],
-  ["GET", "/products"],
-  ["GET", "/categories/all"],
+const UPLOADER_ALLOWED: Array<[method: string, path: RegExp]> = [
+  ["POST", /^\/products\/import$/],
+  ["GET", /^\/products$/],
+  ["POST", /^\/products$/],
+  ["GET", /^\/products\/[^/]+$/],
+  ["PATCH", /^\/products\/[^/]+$/],
+  ["DELETE", /^\/products\/[^/]+$/],
+  ["GET", /^\/categories\/all$/],
+  ["GET", /^\/brands$/],
 ];
 router.use((req, _res, next) => {
   if (req.auth?.role !== "uploader") return next();
-  const ok = UPLOADER_ALLOWED.some(([m, p]) => req.method === m && req.path === p);
-  return ok ? next() : next(new AppError(403, "Your account can only upload product data"));
+  const ok = UPLOADER_ALLOWED.some(([m, p]) => req.method === m && p.test(req.path));
+  return ok ? next() : next(new AppError(403, "Your account can only manage products"));
 });
 
 router.get("/dashboard", async (req, res, next) => {
@@ -179,7 +184,7 @@ router.get("/products/:id", async (req, res, next) => {
 
 router.post(
   "/products",
-  requireStaff(["super_admin", "admin", "catalog"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
   validateBody(productBody),
   async (req, res, next) => {
     try {
@@ -200,7 +205,7 @@ router.post(
 
 router.patch(
   "/products/:id",
-  requireStaff(["super_admin", "admin", "catalog"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
   validateBody(productBody.partial()),
   async (req, res, next) => {
     try {
@@ -220,7 +225,7 @@ router.patch(
 
 router.delete(
   "/products/:id",
-  requireStaff(["super_admin", "admin", "catalog"]),
+  requireStaff(["super_admin", "admin", "catalog", "uploader"]),
   async (req, res, next) => {
     try {
       await productService.deleteProduct(req.params.id as string);
