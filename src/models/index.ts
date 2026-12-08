@@ -387,6 +387,28 @@ const inviteSchema = new Schema(
 export type StaffUserDoc = InferSchemaType<typeof staffUserSchema>;
 export type ProductDoc = InferSchemaType<typeof productSchema> & { _id: Types.ObjectId };
 
+/** One storefront page view, for the admin analytics page. No personal data; kept 400 days. */
+const pageViewSchema = new Schema(
+  {
+    store: { type: String, required: true, index: true },
+    path: { type: String, required: true },
+    /** "home" | "category" | "product" | "cart" | "checkout" | "order_placed" | "other" */
+    kind: { type: String, default: "other" },
+    /** Random per-tab id from the browser (sessionStorage), not tied to a person. */
+    sessionId: { type: String, required: true },
+    referrerHost: { type: String, default: "" },
+    source: { type: String, default: "direct" },
+    utmSource: { type: String, default: "" },
+    utmCampaign: { type: String, default: "" },
+    device: { type: String, default: "desktop" },
+    at: { type: Date, default: Date.now },
+  },
+  { versionKey: false },
+);
+pageViewSchema.index({ store: 1, at: -1 });
+pageViewSchema.index({ at: 1 }, { expireAfterSeconds: 400 * 24 * 3600 });
+
+export const PageView = model("PageView", pageViewSchema);
 export const StaffUser = model("StaffUser", staffUserSchema);
 export const StoreSettings = model("StoreSettings", storeSettingsSchema);
 export const Brand = model("Brand", brandSchema);

@@ -6,6 +6,7 @@ import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
+import * as analyticsService from "../services/analytics.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
 import { requireAuth, requireCustomer } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
@@ -256,5 +257,29 @@ router.get("/invite-leaderboard", async (_req, res, next) => {
     next(e);
   }
 });
+
+// Storefront page-view beacon for the admin analytics page (no personal data).
+router.post(
+  "/track",
+  validateBody(
+    z.object({
+      url: z.string().url().max(1000),
+      referrer: z.string().max(1000).optional(),
+      sessionId: z.string().min(8).max(64),
+    }),
+  ),
+  async (req, res) => {
+    try {
+      await analyticsService.recordPageView({
+        ...req.body,
+        store: (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "serverembassy",
+        userAgent: req.headers["user-agent"] as string,
+      });
+    } catch (err) {
+      console.warn("track failed:", (err as Error).message);
+    }
+    res.status(204).send();
+  },
+);
 
 export default router;
