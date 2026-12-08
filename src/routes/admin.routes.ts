@@ -389,10 +389,22 @@ router.get("/orders/:id", async (req, res, next) => {
 router.patch(
   "/orders/:id/status",
   requireStaff(["super_admin", "admin", "finance"]),
-  validateBody(z.object({ status: z.enum(ORDER_STATUSES) })),
+  validateBody(
+    z.object({
+      status: z.enum(ORDER_STATUSES),
+      note: z.string().max(1000).optional(),
+      notifyCustomer: z.boolean().optional(),
+    }),
+  ),
   async (req, res, next) => {
     try {
-      res.json(await orderService.updateOrderStatus(req.params.id as string, req.body.status));
+      res.json(
+        await orderService.updateOrderStatus(req.params.id as string, req.body.status, {
+          by: req.auth?.email,
+          note: req.body.note,
+          notifyCustomer: req.body.notifyCustomer,
+        }),
+      );
     } catch (e) {
       next(e);
     }
@@ -402,10 +414,27 @@ router.patch(
 router.post(
   "/orders/:id/shipments",
   requireStaff(["super_admin", "admin", "finance"]),
-  validateBody(z.object({ carrier: z.string(), trackingNumber: z.string() })),
+  validateBody(
+    z.object({
+      carrier: z.string().trim().min(1).max(60),
+      service: z.string().trim().max(80).optional(),
+      trackingNumber: z.string().trim().min(3).max(80),
+      trackingUrl: z.string().trim().url().max(500).optional().or(z.literal("")),
+      status: z.enum(["dispatched", "shipped"]).optional(),
+      note: z.string().max(1000).optional(),
+      notifyCustomer: z.boolean().optional(),
+    }),
+  ),
   async (req, res, next) => {
     try {
-      res.json(await orderService.addShipment(req.params.id as string, req.body));
+      const { carrier, service, trackingNumber, trackingUrl, status, note, notifyCustomer } = req.body;
+      res.json(
+        await orderService.addShipment(
+          req.params.id as string,
+          { carrier, service, trackingNumber, trackingUrl },
+          { by: req.auth?.email, status, note, notifyCustomer },
+        ),
+      );
     } catch (e) {
       next(e);
     }
