@@ -18,6 +18,7 @@ import * as productExport from "../services/product-export.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
+import * as analyticsService from "../services/analytics.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
@@ -412,6 +413,20 @@ router.post(
   async (req, res, next) => {
     try {
       res.status(201).json(await catalogService.createBrand(req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.get(
+  "/analytics",
+  requireStaff(["super_admin", "admin", "finance", "sales"]),
+  async (req, res, next) => {
+    try {
+      const days = Math.min(365, Math.max(1, Number(req.query.days) || 30));
+      const store = (req.query.store as string) || (req.headers["x-store-type"] as string) || "serverembassy";
+      res.json(await analyticsService.getAnalytics(store, days));
     } catch (e) {
       next(e);
     }
