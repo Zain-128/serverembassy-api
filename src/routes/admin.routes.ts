@@ -14,6 +14,7 @@ import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as uploadService from "../services/upload.service.js";
+import * as productExport from "../services/product-export.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
@@ -34,6 +35,7 @@ router.use(requireAuth, requireStaff());
  */
 const PRODUCT_ROUTES: Array<[method: string, path: RegExp]> = [
   ["POST", /^\/products\/import$/],
+  ["POST", /^\/products\/(bulk-delete|export)$/],
   ["GET", /^\/products$/],
   ["POST", /^\/products$/],
   ["GET", /^\/products\/[^/]+$/],
@@ -247,6 +249,41 @@ router.delete(
       await productService.deleteProduct(req.params.id as string);
       res.status(204).send();
     } catch (e) {
+      next(e);
+    }
+  },
+);
+
+const productManagers = requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]);
+const bulkIds = z.array(z.string().min(1)).min(1).max(productExport.MAX_BULK_IDS);
+
+router.post(
+  "/products/bulk-delete",
+  productManagers,
+  validateBody(z.object({ ids: bulkIds })),
+  async (req, res, next) => {
+    try {
+      res.json(await productExport.bulkDeleteProducts(req.body.ids));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+// CSV in the bulk-import layout: the chosen ids, or every product matching the search.
+router.post(
+  "/products/export",
+  productManagers,
+  validateBody(z.object({ ids: bulkIds.optional(), q: z.string().optional(), store: z.string().optional() })),
+  async (req, res, next) => {
+    try {
+      const stamp = new Date().toISOString().slice(0, 10);
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="products-${stamp}.csv"`);
+      await productExport.exportProductsCsv(req.body, (chunk) => res.write(chunk));
+      res.end();
+    } catch (e) {
+      if (res.headersSent) return res.end();
       next(e);
     }
   },
