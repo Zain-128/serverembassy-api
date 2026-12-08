@@ -4,7 +4,7 @@ import { AppError } from "../lib/errors.js";
 
 /**
  * Product CSV export in the same Google Shopping layout the admin bulk import
- * reads (ImportPage EXPECTED_COLUMNS / bulkUpsertProducts), so an exported file
+ * reads (ImportPage EXPECTED_COLUMNS / product-import.service), so an exported file
  * can be edited and uploaded again.
  */
 export const EXPORT_COLUMNS = [

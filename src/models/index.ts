@@ -159,6 +159,8 @@ const productSchema = new Schema(
 
 productSchema.index({ title: "text", sku: "text", description: "text" });
 productSchema.index({ status: 1, featured: 1, createdAt: -1 });
+// Case-insensitive MPN lookups (bulk import, duplicate checks).
+productSchema.index({ mpn: 1 }, { name: "mpn_ci", collation: { locale: "en", strength: 2 } });
 
 const bannerSchema = new Schema(
   {
