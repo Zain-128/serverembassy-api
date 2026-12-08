@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from "express";
+import { orderStatusLabel } from "../lib/orderStatus.js";
 import { Product, Order } from "../models/index.js";
 
 const router = Router();
@@ -267,18 +268,16 @@ router.get("/agent/order", async (req: Request, res: Response) => {
     const hasShipment = Boolean(shipment && shipment.trackingNumber);
 
     const rawStatus = (orderDoc.status || "processing").toLowerCase();
-    let status = "Processing";
-    if (rawStatus === "delivered") status = "Delivered";
-    else if (rawStatus === "shipped") status = "Shipped";
-    else if (rawStatus === "confirmed") status = "Confirmed";
-    else if (rawStatus === "cancelled") status = "Cancelled";
+    const status = orderStatusLabel(rawStatus);
+    const inTransit = hasShipment && (rawStatus === "dispatched" || rawStatus === "shipped");
 
     return res.status(200).json({
       success: true,
       found: true,
       data: {
         orderId: orderDoc.orderNumber,
-        status: hasShipment ? "In Transit" : status,
+        status: inTransit ? "In Transit" : status,
+        trackingUrl: hasShipment ? (shipment.trackingUrl || null) : null,
         carrier: hasShipment ? (shipment.carrier || null) : null,
         trackingNumber: hasShipment ? (shipment.trackingNumber || null) : null,
         currentLocation: hasShipment ? (shipment.currentLocation || "In Transit") : "Not shipped yet",

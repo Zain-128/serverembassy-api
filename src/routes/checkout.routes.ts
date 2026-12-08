@@ -369,6 +369,7 @@ router.post("/square/webhook", async (req, res) => {
           order.paymentStatus = next;
           await order.save();
           console.log(`Square webhook: order ${order.orderNumber} payment ${current} -> ${next}`);
+          await orderService.syncStatusWithPayment(order, next, "square-webhook");
         }
       }
     }
@@ -435,12 +436,16 @@ router.post("/stripe/webhook", express.raw({ type: "application/json" }), async 
   }
 
   try {
-    if (event.type === "payment_intent.succeeded") {
+    const next =
+      event.type === "payment_intent.succeeded" ? "paid" : event.type === "payment_intent.payment_failed" ? "failed" : null;
+    if (next) {
       const pi = event.data.object as any;
-      await Order.updateOne({ paymentIntentId: pi.id }, { $set: { paymentStatus: "paid" } });
-    } else if (event.type === "payment_intent.payment_failed") {
-      const pi = event.data.object as any;
-      await Order.updateOne({ paymentIntentId: pi.id }, { $set: { paymentStatus: "failed" } });
+      const order = await Order.findOne({ paymentIntentId: pi.id });
+      if (order && order.paymentStatus !== next && order.paymentStatus !== "refunded") {
+        order.paymentStatus = next;
+        await order.save();
+        await orderService.syncStatusWithPayment(order, next, "stripe-webhook");
+      }
     }
     res.json({ received: true, store: matchedStore });
   } catch (err: any) {

@@ -490,3 +490,128 @@ export async function sendContactAlert(contact: {
     return false;
   }
 }
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+const STATUS_EMAIL_COPY: Record<string, { subject: string; heading: string; body: string }> = {
+  payment_pending: {
+    subject: "We're waiting for your payment",
+    heading: "Awaiting payment",
+    body: "Your order is reserved. We'll start preparing it as soon as your payment clears. Bank transfers and ACH payments usually take 1 to 3 business days.",
+  },
+  payment_received: {
+    subject: "Payment received",
+    heading: "Payment received",
+    body: "Thank you. We've received your payment and your order is now in our fulfilment queue.",
+  },
+  processing: {
+    subject: "Your order is being prepared",
+    heading: "Your order is being prepared",
+    body: "Our warehouse team is picking, inspecting and packing your hardware. We'll email you the tracking details as soon as it's dispatched.",
+  },
+  dispatched: {
+    subject: "Your order has been dispatched",
+    heading: "Your order has been dispatched",
+    body: "Your order has been packed and handed to the carrier. Use the tracking details below to follow it. Tracking can take a few hours to show the first scan.",
+  },
+  shipped: {
+    subject: "Your order is on its way",
+    heading: "Your order is on its way",
+    body: "Your package is in transit with the carrier. You can follow it with the tracking details below.",
+  },
+  completed: {
+    subject: "Your order is complete",
+    heading: "Order completed",
+    body: "Your order has been delivered and is now complete. Thank you for choosing us. If anything isn't right, reply to this email and our team will help.",
+  },
+  cancelled: {
+    subject: "Your order has been cancelled",
+    heading: "Order cancelled",
+    body: "Your order has been cancelled. If you were charged, any refund is sent back to your original payment method. Reply to this email if you have questions.",
+  },
+  refunded: {
+    subject: "Your refund has been issued",
+    heading: "Refund issued",
+    body: "We've issued a refund to your original payment method. It usually appears within 7 to 10 business days, depending on your bank.",
+  },
+};
+
+/** Customer email for an order status change, with tracking details when there's a shipment. */
+export async function sendOrderStatusEmail(input: {
+  orderNumber: string;
+  email: string;
+  store?: string;
+  type?: string;
+  status: string;
+  statusLabel: string;
+  customerName?: string;
+  note?: string;
+  shipment?: { carrier: string; service?: string; trackingNumber: string; trackingUrl?: string };
+}): Promise<boolean> {
+  const copy = STATUS_EMAIL_COPY[input.status];
+  const transport = getTransporter();
+  if (!copy || !transport) {
+    if (!transport) console.warn("⚠️ [Email] SMTP not configured. Skipping order status email.");
+    return false;
+  }
+  const cfg = getSmtpConfig();
+  const storeName = getStoreTitle(input.store, input.type);
+  const replyTo = cfg.notifyEmail;
+  const name = escapeHtml(input.customerName?.trim() || "there");
+  const s = input.shipment;
+  const shipmentHtml = s
+    ? `
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:0 0 20px;">
+        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:8px;">Tracking details</div>
+        <table style="font-size:14px;color:#0f172a;border-collapse:collapse;">
+          <tr><td style="padding:2px 16px 2px 0;color:#64748b;">Carrier</td><td style="font-weight:600;">${escapeHtml(s.carrier)}${s.service ? ` ${escapeHtml(s.service)}` : ""}</td></tr>
+          <tr><td style="padding:2px 16px 2px 0;color:#64748b;">Tracking number</td><td style="font-weight:600;font-family:monospace;">${escapeHtml(s.trackingNumber)}</td></tr>
+        </table>
+        ${
+          s.trackingUrl
+            ? `<a href="${escapeHtml(s.trackingUrl)}" style="display:inline-block;margin-top:14px;background:#0066ff;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:10px 18px;border-radius:8px;">Track your package</a>`
+            : ""
+        }
+      </div>`
+    : "";
+  const noteHtml = input.note?.trim()
+    ? `<p style="font-size:14px;color:#334155;line-height:1.6;margin:0 0 20px;padding:12px 14px;border-left:3px solid #0066ff;background:#f8fafc;">${escapeHtml(input.note.trim())}</p>`
+    : "";
+
+  const html = `
+  <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#0066ff;padding:24px 32px;color:#ffffff;">
+      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;opacity:0.85;">Order #${escapeHtml(input.orderNumber)} · ${escapeHtml(input.statusLabel)}</div>
+      <h2 style="margin:6px 0 0;font-size:22px;font-weight:700;">${copy.heading}</h2>
+    </div>
+    <div style="padding:28px 32px;">
+      <p style="font-size:15px;color:#334155;line-height:1.6;margin:0 0 14px;">Hello ${name},</p>
+      <p style="font-size:14px;color:#475569;line-height:1.6;margin:0 0 20px;">${copy.body}</p>
+      ${shipmentHtml}
+      ${noteHtml}
+      <p style="font-size:14px;color:#475569;margin:0;">
+        Questions about your order? Reply to this email or write to <a href="mailto:${replyTo}" style="color:#0066ff;text-decoration:none;font-weight:600;">${replyTo}</a>.
+      </p>
+    </div>
+    <div style="background:#f8fafc;padding:14px 32px;font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;">
+      © ${new Date().getFullYear()} ${storeName}. All rights reserved.
+    </div>
+  </div>`;
+
+  try {
+    await transport.sendMail({
+      from: `"${storeName}" <${cfg.user}>`,
+      to: input.email,
+      replyTo,
+      subject: `${copy.subject} · Order #${input.orderNumber}`,
+      html,
+    });
+    console.log(`✅ [Email] Status "${input.status}" email sent for #${input.orderNumber}`);
+    return true;
+  } catch (err) {
+    console.error(`❌ [Email] Status email failed for #${input.orderNumber}:`, err);
+    return false;
+  }
+}

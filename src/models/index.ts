@@ -19,12 +19,19 @@ export const PUBLISH_STATUSES = ["draft", "published", "archived"] as const;
 export type PublishStatus = (typeof PUBLISH_STATUSES)[number];
 
 export const ORDER_STATUSES = [
-  "pending",
+  // Fulfilment flow, in order.
+  "payment_pending",
+  "payment_received",
   "processing",
+  "dispatched",
   "shipped",
-  "delivered",
+  "completed",
+  // Terminal / exception states.
   "cancelled",
   "refunded",
+  // Legacy values still used by older orders and other stores.
+  "pending",
+  "delivered",
 ] as const;
 export type OrderStatus = (typeof ORDER_STATUSES)[number];
 
@@ -223,7 +230,10 @@ const orderItemSchema = new Schema(
 const shipmentSchema = new Schema(
   {
     carrier: { type: String, required: true },
+    /** Carrier service level, e.g. "Priority Overnight". */
+    service: { type: String, default: "" },
     trackingNumber: { type: String, required: true },
+    trackingUrl: { type: String, default: "" },
     shippedAt: { type: Date, default: Date.now },
   },
   { _id: true },
@@ -264,6 +274,22 @@ const orderSchema = new Schema(
     channel: { type: String, default: "web" },
     items: { type: [orderItemSchema], default: [] },
     shipments: { type: [shipmentSchema], default: [] },
+    statusHistory: {
+      type: [
+        new Schema(
+          {
+            status: { type: String, required: true },
+            at: { type: Date, default: Date.now },
+            /** Staff email, "system" or "square-webhook". */
+            by: { type: String, default: "" },
+            note: { type: String, default: "" },
+            customerNotified: { type: Boolean, default: false },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     placedAt: { type: Date, default: Date.now, index: true },
   },
   { timestamps: true },

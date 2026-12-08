@@ -16,7 +16,9 @@ import * as couponService from "./coupon.service.js";
 import * as stripeService from "./stripe.service.js";
 import * as squareService from "./square.service.js";
 import * as fedexService from "./fedex.service.js";
-import { sendOrderAlert, sendQuoteAlert } from "./email.service.js";
+import { sendOrderAlert, sendOrderStatusEmail, sendQuoteAlert } from "./email.service.js";
+import { carrierTrackingUrl, initialOrderStatus, orderStatusLabel } from "../lib/orderStatus.js";
+import { createHmac } from "node:crypto";
 
 const ORDER_NUMBER_BASE = 1000;
 
@@ -336,6 +338,12 @@ export async function createOrder(input: CheckoutInput) {
       email,
       paymentMethod: input.paymentMethod,
       paymentStatus,
+      ...(storeType === "serverembassy"
+        ? (() => {
+            const status = initialOrderStatus(paymentStatus);
+            return { status, statusHistory: [{ status, at: new Date(), by: "system", note: "Order placed" }] };
+          })()
+        : {}),
       paymentIntentId: squarePaymentId || input.paymentIntentId || "",
       paymentProvider,
       shippingMethodCode: resolvedShipping.shippingMethodCode,
@@ -502,28 +510,155 @@ export async function listCustomerOrders(customerId: string, query: { page?: num
   };
 }
 
-export async function updateOrderStatus(id: string, status: OrderStatus) {
-  if (!isValidObjectId(id)) throw new AppError(404, "Order not found");
-  const doc = await Order.findByIdAndUpdate(id, { status }, { new: true });
-  if (!doc) throw new AppError(404, "Order not found");
+/** Server Embassy runs the full status flow with customer emails; other stores keep the old behaviour. */
+function usesStatusFlow(doc: { store?: string | null; type?: string | null }) {
+  return normalizeStoreType(doc.store || doc.type || "") === "serverembassy";
+}
+
+function customerNameOf(doc: { shippingAddress?: any; billingAddress?: any; email: string }) {
+  const a = doc.shippingAddress || doc.billingAddress || {};
+  return `${a.firstName || ""} ${a.lastName || ""}`.trim() || a.fullName || a.name || "";
+}
+
+type StatusChangeOptions = { by?: string; note?: string; notifyCustomer?: boolean };
+
+/**
+ * Moves an order to `status`, records it in the history, emails the customer
+ * (Server Embassy only, unless turned off) and fires the outbound webhook.
+ */
+async function applyStatus(
+  doc: InstanceType<typeof Order>,
+  status: OrderStatus,
+  opts: StatusChangeOptions & {
+    shipment?: { carrier: string; service?: string; trackingNumber: string; trackingUrl?: string };
+  } = {},
+) {
+  const previous = doc.status;
+  const flow = usesStatusFlow(doc);
+  const shouldEmail = flow && opts.notifyCustomer !== false && (previous !== status || Boolean(opts.shipment));
+  doc.status = status;
+  doc.statusHistory.push({
+    status,
+    at: new Date(),
+    by: opts.by || "",
+    note: opts.note?.trim() || "",
+    customerNotified: shouldEmail,
+  });
+  await doc.save();
+
+  if (shouldEmail) {
+    const lastShipment = doc.shipments[doc.shipments.length - 1];
+    const shipment =
+      opts.shipment ??
+      ((status === "dispatched" || status === "shipped") && lastShipment
+        ? {
+            carrier: lastShipment.carrier,
+            service: lastShipment.service ?? "",
+            trackingNumber: lastShipment.trackingNumber,
+            trackingUrl: lastShipment.trackingUrl ?? "",
+          }
+        : undefined);
+    sendOrderStatusEmail({
+      orderNumber: doc.orderNumber,
+      email: doc.email,
+      store: doc.store ?? undefined,
+      type: doc.type ?? undefined,
+      status,
+      statusLabel: orderStatusLabel(status),
+      customerName: customerNameOf(doc as any),
+      note: opts.note,
+      shipment,
+    }).catch((err) => console.error("Order status email failed:", err));
+  }
+  if (flow) fireOrderWebhook(doc, previous).catch(() => {});
   return mapDoc(doc);
+}
+
+/**
+ * Optional outbound webhook (ORDER_WEBHOOK_URL) so other systems can follow
+ * order status. Signed with ORDER_WEBHOOK_SECRET as an HMAC-SHA256 hex digest
+ * in the X-Signature header.
+ */
+async function fireOrderWebhook(doc: InstanceType<typeof Order>, previousStatus?: string | null) {
+  const url = process.env.ORDER_WEBHOOK_URL;
+  if (!url) return;
+  const body = JSON.stringify({
+    event: "order.status_changed",
+    orderNumber: doc.orderNumber,
+    status: doc.status,
+    statusLabel: orderStatusLabel(doc.status),
+    previousStatus: previousStatus ?? null,
+    paymentStatus: doc.paymentStatus,
+    total: doc.total,
+    email: doc.email,
+    shipments: doc.shipments.map((s) => ({
+      carrier: s.carrier,
+      service: s.service,
+      trackingNumber: s.trackingNumber,
+      trackingUrl: s.trackingUrl,
+      shippedAt: s.shippedAt,
+    })),
+    at: new Date().toISOString(),
+  });
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const secret = process.env.ORDER_WEBHOOK_SECRET;
+  if (secret) headers["X-Signature"] = createHmac("sha256", secret).update(body).digest("hex");
+  try {
+    const res = await fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) console.warn(`Order webhook ${doc.orderNumber}: HTTP ${res.status}`);
+  } catch (err) {
+    console.warn(`Order webhook ${doc.orderNumber} failed:`, (err as Error).message);
+  }
+}
+
+export async function updateOrderStatus(id: string, status: OrderStatus, opts: StatusChangeOptions = {}) {
+  if (!isValidObjectId(id)) throw new AppError(404, "Order not found");
+  const doc = await Order.findById(id);
+  if (!doc) throw new AppError(404, "Order not found");
+  return applyStatus(doc, status, opts);
 }
 
 export async function addShipment(
   orderId: string,
-  data: { carrier: string; trackingNumber: string },
+  data: { carrier: string; service?: string; trackingNumber: string; trackingUrl?: string },
+  opts: StatusChangeOptions & { status?: OrderStatus } = {},
 ) {
   if (!isValidObjectId(orderId)) throw new AppError(404, "Order not found");
-  const doc = await Order.findByIdAndUpdate(
-    orderId,
-    {
-      $push: { shipments: { ...data, shippedAt: new Date() } },
-      status: "shipped",
-    },
-    { new: true },
-  );
+  const doc = await Order.findById(orderId);
   if (!doc) throw new AppError(404, "Order not found");
-  return mapDoc(doc);
+  const shipment = {
+    carrier: data.carrier.trim(),
+    service: data.service?.trim() || "",
+    trackingNumber: data.trackingNumber.trim(),
+    trackingUrl: data.trackingUrl?.trim() || carrierTrackingUrl(data.carrier, data.trackingNumber),
+  };
+  doc.shipments.push({ ...shipment, shippedAt: new Date() });
+  const status = opts.status ?? (usesStatusFlow(doc) ? "dispatched" : "shipped");
+  return applyStatus(doc, status, {
+    ...opts,
+    note: opts.note,
+    shipment,
+  });
+}
+
+/**
+ * Keeps the order status in step with a payment update from a webhook:
+ * cleared payment → Payment Received, refund → Refunded.
+ */
+export async function syncStatusWithPayment(
+  doc: InstanceType<typeof Order>,
+  paymentStatus: string,
+  by: string,
+) {
+  if (!usesStatusFlow(doc)) return;
+  const status = doc.status as string;
+  if ((paymentStatus === "paid" || paymentStatus === "authorized") && (status === "payment_pending" || status === "pending")) {
+    await applyStatus(doc, "payment_received", { by, note: "Payment cleared" });
+  } else if (paymentStatus === "refunded" && status !== "refunded") {
+    await applyStatus(doc, "refunded", { by, note: "Payment refunded" });
+  } else if (paymentStatus === "failed" && (status === "payment_pending" || status === "pending")) {
+    await applyStatus(doc, "payment_pending", { by, note: "Payment failed", notifyCustomer: false });
+  }
 }
 
 export async function listQuotes(filterParam?: { store?: string; type?: string }) {
@@ -644,7 +779,7 @@ export async function getDashboardStats(store?: string, type?: string) {
     Product.countDocuments(productFilter),
     Order.countDocuments(orderFilter),
     Quote.countDocuments(quoteFilter),
-    Order.countDocuments({ ...orderFilter, status: "processing" }),
+    Order.countDocuments({ ...orderFilter, status: { $in: ["payment_received", "processing"] } }),
   ]);
 
   const paidMatch: Record<string, unknown> = { paymentStatus: "paid", ...storeFilter };
