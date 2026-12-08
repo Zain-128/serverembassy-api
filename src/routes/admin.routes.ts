@@ -25,10 +25,15 @@ const router = Router();
 router.use(requireAuth, requireStaff());
 
 /**
- * "uploader" staff may only upload product data. Every other admin endpoint
- * (orders, customers, settings, deletes, edits...) is refused for them.
+ * "uploader" staff may upload product data and read the product list (with the
+ * category list its filter needs). Every other admin endpoint (orders, customers,
+ * settings, deletes, edits...) is refused for them.
  */
-const UPLOADER_ALLOWED: Array<[method: string, path: string]> = [["POST", "/products/import"]];
+const UPLOADER_ALLOWED: Array<[method: string, path: string]> = [
+  ["POST", "/products/import"],
+  ["GET", "/products"],
+  ["GET", "/categories/all"],
+];
 router.use((req, _res, next) => {
   if (req.auth?.role !== "uploader") return next();
   const ok = UPLOADER_ALLOWED.some(([m, p]) => req.method === m && req.path === p);
