@@ -1,6 +1,7 @@
 import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product, type PublishStatus } from "../models/index.js";
 import { AppError, mapDoc } from "../lib/errors.js";
+import { withMirroredImages } from "./image-mirror.service.js";
 
 const productPopulate = [
   { path: "brandId", select: "slug name" },
@@ -225,14 +226,14 @@ export async function getProductsByIds(ids: string[], publicOnly = true) {
 }
 
 export async function createProduct(data: Record<string, unknown>) {
-  const doc = await Product.create(data);
+  const doc = await Product.create(await withMirroredImages(data));
   const populated = await Product.findById(doc._id).populate(productPopulate);
   return mapProduct(populated)!;
 }
 
 export async function updateProduct(id: string, data: Record<string, unknown>) {
   if (!isValidObjectId(id)) throw new AppError(404, "Product not found");
-  const doc = await Product.findByIdAndUpdate(id, data, { new: true }).populate(productPopulate);
+  const doc = await Product.findByIdAndUpdate(id, await withMirroredImages(data), { new: true }).populate(productPopulate);
   if (!doc) throw new AppError(404, "Product not found");
   return mapProduct(doc);
 }

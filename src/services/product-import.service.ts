@@ -1,5 +1,6 @@
 import { Types, isValidObjectId, type AnyBulkWriteOperation } from "mongoose";
 import { Brand, Category, Product, PRODUCT_CONDITIONS, PUBLISH_STATUSES } from "../models/index.js";
+import { mirrorPendingInBackground } from "./image-mirror.service.js";
 import { AppError } from "../lib/errors.js";
 
 /**
@@ -385,6 +386,8 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
   }
 
   if (ops.length) await Product.bulkWrite(ops, { ordered: false });
+  // Copy the new image links to this server without holding up the import.
+  if (result.created || result.updated) mirrorPendingInBackground();
   return result;
 }
 
