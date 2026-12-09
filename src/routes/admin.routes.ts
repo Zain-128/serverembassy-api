@@ -106,6 +106,7 @@ const productBody = z.object({
     .array(
       z.object({
         url: z.string(),
+        sourceUrl: z.string().optional(),
         altText: z.string().optional(),
         sortOrder: z.number().optional(),
         isPrimary: z.boolean().optional(),

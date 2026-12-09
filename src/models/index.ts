@@ -104,6 +104,10 @@ const categorySchema = new Schema(
 const productImageSchema = new Schema(
   {
     url: { type: String, required: true },
+    /** Where the picture was copied from, when it came from another site. */
+    sourceUrl: String,
+    /** Last failed attempt to copy it to this server; it is retried a week later. */
+    mirrorFailedAt: Date,
     altText: String,
     sortOrder: { type: Number, default: 0 },
     isPrimary: { type: Boolean, default: false },
