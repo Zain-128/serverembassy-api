@@ -23,7 +23,8 @@ const GROUPS: Array<{ slug: string; name: string; children: string[] }> = [
     name: "Storage",
     children: [
       "solid-state-drives", "storage-devices", "laptop-hard-drive", "desktop-hard-drive",
-      "external-hard-drive", "printer-hard-drive", "tape-drive", "ssd-hdd-accessories",
+      "external-hard-drive", "printer-hard-drive", "hard-drives", "server-hard-drive", "tape-drive",
+      "ssd-hdd-accessories",
     ],
   },
   {
