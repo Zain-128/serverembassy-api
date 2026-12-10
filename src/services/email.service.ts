@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from "nodemailer";
+import { storeOrigin } from "../lib/product-seo.js";
 
 function getSmtpConfig() {
   const host = process.env.SMTP_HOST || "smtp.hostinger.com";
@@ -538,8 +539,23 @@ const STATUS_EMAIL_COPY: Record<string, { subject: string; heading: string; body
   },
 };
 
-/** Customer email for an order status change, with tracking details when there's a shipment. */
-export async function sendOrderStatusEmail(input: {
+/** Accent colour, kicker and the status-specific summary line for each status email. */
+const STATUS_EMAIL_STYLE: Record<string, { accent: string; kicker: string; row?: [string, string] }> = {
+  payment_pending: { accent: "#b45309", kicker: "Payment pending", row: ["Payment status", "Pending"] },
+  payment_received: { accent: "#15803d", kicker: "Payment received", row: ["Payment status", "Confirmed"] },
+  processing: { accent: "#2563eb", kicker: "Processing", row: ["Order status", "Processing"] },
+  dispatched: { accent: "#7c3aed", kicker: "Dispatched" },
+  shipped: { accent: "#0369a1", kicker: "Shipped" },
+  completed: { accent: "#15803d", kicker: "Order completed" },
+  cancelled: { accent: "#b91c1c", kicker: "Cancelled", row: ["Order status", "Cancelled"] },
+  refunded: { accent: "#475569", kicker: "Refunded", row: ["Refund status", "Issued"] },
+};
+
+function emailDate(d = new Date()): string {
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "America/New_York" });
+}
+
+export type OrderStatusEmailInput = {
   orderNumber: string;
   email: string;
   store?: string;
@@ -548,65 +564,27 @@ export async function sendOrderStatusEmail(input: {
   statusLabel: string;
   customerName?: string;
   note?: string;
+  total?: number;
   shipment?: { carrier: string; service?: string; trackingNumber: string; trackingUrl?: string };
-}): Promise<boolean> {
-  const copy = STATUS_EMAIL_COPY[input.status];
+};
+
+/** Customer email for an order status change, with tracking details when there's a shipment. */
+export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promise<boolean> {
   const transport = getTransporter();
-  if (!copy || !transport) {
+  const rendered = renderOrderStatusEmail(input);
+  if (!rendered || !transport) {
     if (!transport) console.warn("⚠️ [Email] SMTP not configured. Skipping order status email.");
     return false;
   }
   const cfg = getSmtpConfig();
   const storeName = getStoreTitle(input.store, input.type);
-  const replyTo = cfg.notifyEmail;
-  const name = escapeHtml(input.customerName?.trim() || "there");
-  const s = input.shipment;
-  const shipmentHtml = s
-    ? `
-      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:0 0 20px;">
-        <div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#64748b;margin-bottom:8px;">Tracking details</div>
-        <table style="font-size:14px;color:#0f172a;border-collapse:collapse;">
-          <tr><td style="padding:2px 16px 2px 0;color:#64748b;">Carrier</td><td style="font-weight:600;">${escapeHtml(s.carrier)}${s.service ? ` ${escapeHtml(s.service)}` : ""}</td></tr>
-          <tr><td style="padding:2px 16px 2px 0;color:#64748b;">Tracking number</td><td style="font-weight:600;font-family:monospace;">${escapeHtml(s.trackingNumber)}</td></tr>
-        </table>
-        ${
-          s.trackingUrl
-            ? `<a href="${escapeHtml(s.trackingUrl)}" style="display:inline-block;margin-top:14px;background:#0066ff;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:10px 18px;border-radius:8px;">Track your package</a>`
-            : ""
-        }
-      </div>`
-    : "";
-  const noteHtml = input.note?.trim()
-    ? `<p style="font-size:14px;color:#334155;line-height:1.6;margin:0 0 20px;padding:12px 14px;border-left:3px solid #0066ff;background:#f8fafc;">${escapeHtml(input.note.trim())}</p>`
-    : "";
-
-  const html = `
-  <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-    <div style="background:#0066ff;padding:24px 32px;color:#ffffff;">
-      <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.1em;opacity:0.85;">Order #${escapeHtml(input.orderNumber)} · ${escapeHtml(input.statusLabel)}</div>
-      <h2 style="margin:6px 0 0;font-size:22px;font-weight:700;">${copy.heading}</h2>
-    </div>
-    <div style="padding:28px 32px;">
-      <p style="font-size:15px;color:#334155;line-height:1.6;margin:0 0 14px;">Hello ${name},</p>
-      <p style="font-size:14px;color:#475569;line-height:1.6;margin:0 0 20px;">${copy.body}</p>
-      ${shipmentHtml}
-      ${noteHtml}
-      <p style="font-size:14px;color:#475569;margin:0;">
-        Questions about your order? Reply to this email or write to <a href="mailto:${replyTo}" style="color:#0066ff;text-decoration:none;font-weight:600;">${replyTo}</a>.
-      </p>
-    </div>
-    <div style="background:#f8fafc;padding:14px 32px;font-size:12px;color:#94a3b8;border-top:1px solid #e2e8f0;">
-      © ${new Date().getFullYear()} ${storeName}. All rights reserved.
-    </div>
-  </div>`;
-
   try {
     await transport.sendMail({
       from: `"${storeName}" <${cfg.user}>`,
       to: input.email,
-      replyTo,
-      subject: `${copy.subject} · Order #${input.orderNumber}`,
-      html,
+      replyTo: cfg.notifyEmail,
+      subject: rendered.subject,
+      html: rendered.html,
     });
     console.log(`✅ [Email] Status "${input.status}" email sent for #${input.orderNumber}`);
     return true;
@@ -614,4 +592,67 @@ export async function sendOrderStatusEmail(input: {
     console.error(`❌ [Email] Status email failed for #${input.orderNumber}:`, err);
     return false;
   }
+}
+
+/** Subject and HTML of an order status email, or null for a status that sends none. */
+export function renderOrderStatusEmail(input: OrderStatusEmailInput): { subject: string; html: string } | null {
+  const copy = STATUS_EMAIL_COPY[input.status];
+  if (!copy) return null;
+  const cfg = getSmtpConfig();
+  const storeName = getStoreTitle(input.store, input.type);
+  const site = storeOrigin(isPowerlineStore(input.store, input.type) ? "powerline" : "serverembassy");
+  const replyTo = cfg.notifyEmail;
+  const style = STATUS_EMAIL_STYLE[input.status] ?? { accent: "#142238", kicker: input.statusLabel };
+  const name = escapeHtml(input.customerName?.trim() || "there");
+  const s = input.shipment;
+  const orderNo = escapeHtml(input.orderNumber);
+
+  const rows: [string, string, boolean?][] = [["Order number", `#${orderNo}`]];
+  if (typeof input.total === "number" && input.total > 0) rows.push(["Total amount", `<strong>${formatCurrency(input.total)}</strong>`]);
+  if (style.row) rows.push([style.row[0], style.row[1], true]);
+  if (input.status === "dispatched") rows.push(["Dispatch date", emailDate(), true]);
+  if (input.status === "completed") rows.push(["Completion date", emailDate(), true]);
+  if (s) {
+    rows.push(["Courier", `${escapeHtml(s.carrier)}${s.service ? ` ${escapeHtml(s.service)}` : ""}`]);
+    rows.push(["Tracking number", escapeHtml(s.trackingNumber), true]);
+  }
+  const rowsHtml = rows
+    .map(
+      ([label, value, accent]) =>
+        `<tr><td style="padding:8px 0;color:#64748b">${label}</td><td align="right" style="padding:8px 0;${accent ? `color:${style.accent};font-weight:bold` : ""}">${value}</td></tr>`,
+    )
+    .join("");
+
+  const cta =
+    s?.trackingUrl && (input.status === "dispatched" || input.status === "shipped")
+      ? { label: "Track Shipment", href: s.trackingUrl }
+      : input.status === "completed"
+        ? { label: "Shop Again", href: site }
+        : { label: "View Order", href: `${site}/account` };
+
+  const noteHtml = input.note?.trim()
+    ? `<p style="font-size:14px;color:#334155;line-height:1.6;margin:0 0 24px;padding:12px 14px;border-left:3px solid ${style.accent};background:#f8fafc">${escapeHtml(input.note.trim())}</p>`
+    : "";
+
+  const brand = escapeHtml(storeName.toUpperCase());
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f1f5f9">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#172033"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+<tr><td align="center" style="background:#142238;color:#ffffff;padding:26px"><strong style="font-size:23px;letter-spacing:2px">${brand}</strong><div style="font-size:11px;color:#cbd5e1;margin-top:8px;letter-spacing:2px">ORDER NOTIFICATION</div></td></tr>
+<tr><td style="height:5px;line-height:5px;font-size:0;background:${style.accent}">&nbsp;</td></tr>
+<tr><td style="padding:30px">
+<div style="font-size:12px;font-weight:bold;color:${style.accent};letter-spacing:1.5px;text-transform:uppercase">${escapeHtml(style.kicker)}</div>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${copy.heading}</h1>
+<div style="color:#64748b;font-size:14px">Order #${orderNo}</div>
+<p style="margin:28px 0 0;font-size:15px">Dear ${name},</p>
+<p style="font-size:15px;line-height:1.7;color:#475569">${copy.body}</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:24px 0"><tr><td style="padding:18px"><strong style="font-size:15px">Order summary</strong><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;margin-top:12px">${rowsHtml}</table></td></tr></table>
+${noteHtml}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${escapeHtml(cta.href)}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${cta.label}</a></td></tr></table>
+<p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Need assistance? Reply to this email or contact <a href="mailto:${escapeHtml(replyTo)}" style="color:#142238">our support team</a>.</p>
+</td></tr>
+<tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">${escapeHtml(storeName)} · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} ${escapeHtml(storeName)}. This is an automated order notification.</td></tr>
+</table></td></tr></table></body></html>`;
+
+  return { subject: `${copy.subject} · Order #${input.orderNumber}`, html };
 }
