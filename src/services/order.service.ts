@@ -567,6 +567,7 @@ async function applyStatus(
       statusLabel: orderStatusLabel(status),
       customerName: customerNameOf(doc as any),
       note: opts.note,
+      total: doc.total ?? undefined,
       shipment,
     }).catch((err) => console.error("Order status email failed:", err));
   }
