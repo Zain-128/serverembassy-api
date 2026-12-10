@@ -438,3 +438,100 @@ export const ContactMessage = model("ContactMessage", contactMessageSchema);
 export const Coupon = model("Coupon", couponSchema);
 export const Invite = model("Invite", inviteSchema);
 export const Counter = model("Counter", counterSchema);
+
+/** Estimates, invoices and purchase orders made in the admin (Server Embassy). */
+export const DOCUMENT_TYPES = ["estimate", "invoice", "purchase_order"] as const;
+export type DocumentType = (typeof DOCUMENT_TYPES)[number];
+export const DOCUMENT_STATUSES = ["draft", "sent", "accepted", "declined", "paid", "void"] as const;
+export type DocumentStatus = (typeof DOCUMENT_STATUSES)[number];
+export const DOCUMENT_PAYMENT_METHODS = ["square", "wire", "ach", "check", "cash", "other"] as const;
+
+const documentPartySchema = new Schema(
+  {
+    name: { type: String, default: "" },
+    company: { type: String, default: "" },
+    /** Street, city, state, ZIP, country: one per line. */
+    address: { type: String, default: "" },
+    phone: { type: String, default: "" },
+    email: { type: String, default: "" },
+  },
+  { _id: false },
+);
+
+const documentItemSchema = new Schema(
+  {
+    sku: { type: String, default: "" },
+    description: { type: String, default: "" },
+    /** Extra lines under the item, e.g. "Condition: Factory Sealed / New". */
+    details: { type: String, default: "" },
+    qty: { type: Number, default: 1 },
+    rate: { type: Number, default: 0 },
+    /** Tax amount for the line, in dollars. */
+    tax: { type: Number, default: 0 },
+  },
+  { _id: false },
+);
+
+const salesDocumentSchema = new Schema(
+  {
+    store: { type: String, default: "serverembassy", index: true },
+    type: { type: String, enum: DOCUMENT_TYPES, required: true, index: true },
+    number: { type: String, required: true, unique: true },
+    date: { type: Date, default: Date.now },
+    /** Estimates: valid until. Invoices: due date. */
+    dueDate: { type: Date, default: null },
+    status: { type: String, enum: DOCUMENT_STATUSES, default: "draft", index: true },
+    /** Customer (estimate, invoice) or vendor (purchase order). */
+    party: { type: documentPartySchema, default: () => ({}) },
+    shipTo: { type: documentPartySchema, default: () => ({}) },
+    items: { type: [documentItemSchema], default: [] },
+    shipping: { type: Number, default: 0 },
+    /** Card processing fee in percent, added as its own line (0 = none). */
+    ccFeePercent: { type: Number, default: 0 },
+    notes: { type: String, default: "" },
+    subtotal: { type: Number, default: 0 },
+    taxTotal: { type: Number, default: 0 },
+    ccFee: { type: Number, default: 0 },
+    total: { type: Number, default: 0 },
+    /** Secret part of the customer's link (serverembassy.com/documents/<token>). */
+    publicToken: { type: String, required: true, unique: true },
+    payment: {
+      squarePaymentLinkId: { type: String, default: "" },
+      squareOrderId: { type: String, default: "", index: true },
+      url: { type: String, default: "" },
+      amount: { type: Number, default: 0 },
+      paidAt: { type: Date, default: null },
+      paidAmount: { type: Number, default: 0 },
+      method: { type: String, default: "" },
+      reference: { type: String, default: "" },
+    },
+    sourceId: { type: Schema.Types.ObjectId, ref: "SalesDocument", default: null },
+    convertedToId: { type: Schema.Types.ObjectId, ref: "SalesDocument", default: null },
+    sentAt: { type: Date, default: null },
+    viewedAt: { type: Date, default: null },
+    createdBy: { type: String, default: "" },
+  },
+  { timestamps: true },
+);
+salesDocumentSchema.index({ store: 1, type: 1, createdAt: -1 });
+
+/** Defaults the document builder uses, per store. */
+const documentSettingsSchema = new Schema(
+  {
+    store: { type: String, required: true, unique: true },
+    /** Shown on invoices for wire / ACH payment. */
+    bankDetails: { type: String, default: "" },
+    ccFeePercent: { type: Number, default: 3.92 },
+    footer: { type: String, default: "Powering IT Infrastructure With Precision and Trust" },
+    /** Default extra lines for a new estimate or invoice item. */
+    itemDetails: { type: String, default: "" },
+    /** Days an estimate stays valid / an invoice is due. */
+    estimateValidDays: { type: Number, default: 2 },
+    invoiceDueDays: { type: Number, default: 7 },
+  },
+  { timestamps: true },
+);
+
+export const SalesDocument = model("SalesDocument", salesDocumentSchema);
+export const DocumentSettings = model("DocumentSettings", documentSettingsSchema);
+export type SalesDocumentDoc = InferSchemaType<typeof salesDocumentSchema> & { _id: Types.ObjectId };
