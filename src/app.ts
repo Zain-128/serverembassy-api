@@ -11,6 +11,7 @@ import authRoutes from "./routes/auth.routes.js";
 import storeRoutes from "./routes/store.routes.js";
 import checkoutRoutes from "./routes/checkout.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
+import { feedPath } from "./services/feed.service.js";
 import aiAgentRoutes from "./routes/ai-agent.routes.js";
 
 export function createApp() {
@@ -27,6 +28,16 @@ export function createApp() {
     },
     express.static(UPLOAD_DIR, { maxAge: "365d", immutable: true, index: false, dotfiles: "deny" }),
   );
+  // Product feeds (Google Merchant Center fetches these daily); always the latest file.
+  app.get("/feeds/:name", (req, res, next) => {
+    const file = feedPath(String(req.params.name));
+    if (!file) return next();
+    res.setHeader("Cache-Control", "no-cache");
+    res.type("text/csv; charset=utf-8");
+    res.sendFile(file, { dotfiles: "deny" }, (err) => {
+      if (err && !res.headersSent) res.status(404).json({ error: "Feed not generated yet" });
+    });
+  });
   app.use(helmet());
   app.use(compression());
   app.use(

@@ -100,6 +100,7 @@ const productBody = z.object({
   gtin: z.string().optional(),
   mpn: z.string().optional(),
   googleProductCategory: z.string().optional(),
+  gmc: z.boolean().optional(),
   customLabel0: z.string().optional(),
   shipping: z.string().optional(),
   tax: z.string().optional(),
@@ -338,6 +339,7 @@ const feedRow = z.object({
   tax: feedCell,
   availability: feedCell,
   googleProductCategory: feedCell,
+  gmc: feedCell,
   shippingWeight: feedCell,
   customLabel0: feedCell,
 });
@@ -391,6 +393,7 @@ router.post(
           categoryId: z.string().optional(),
           brandId: z.string().optional(),
           featured: z.boolean().optional(),
+          gmc: z.boolean().optional(),
           warranty: z.string().max(80).optional(),
           weightLbs: z.number().min(0).max(10_000).optional(),
           price: z.number().min(0).max(10_000_000).optional(),

@@ -47,6 +47,8 @@ export type ProductFeedRow = {
   tax?: string;
   availability?: string;
   googleProductCategory?: string;
+  /** yes / no: list the product in the Google Merchant Center feed. */
+  gmc?: string;
   shippingWeight?: string | number;
   customLabel0?: string;
 };
@@ -283,6 +285,13 @@ async function fieldsFromRow(
   const gtin = normalizeGtin(clean(row.gtin));
   if (gtin) set.gtin = gtin;
 
+  const gmc = clean(row.gmc).toLowerCase();
+  if (gmc) {
+    if (["yes", "y", "true", "1"].includes(gmc)) set.gmc = true;
+    else if (["no", "n", "false", "0"].includes(gmc)) set.gmc = false;
+    else throw new Error(`gmc "${row.gmc}" should be yes or no`);
+  }
+
   if (clean(row.brand)) set.brandId = await brands.resolve(clean(row.brand));
   if (clean(row.productType)) set.categoryId = await categories.resolve(clean(row.productType));
 
@@ -438,6 +447,7 @@ export type BulkEdit = {
   categoryId?: string;
   brandId?: string;
   featured?: boolean;
+  gmc?: boolean;
   warranty?: string;
   weightLbs?: number;
   /** New selling price for every selected product. */
@@ -453,7 +463,7 @@ export async function bulkEditProducts(ids: string[], edit: BulkEdit) {
   if (edit.price != null && edit.pricePercent != null) throw new AppError(400, "Set a price or a percent change, not both");
 
   const set: Record<string, unknown> = {};
-  for (const k of ["status", "stock", "condition", "featured", "warranty", "weightLbs"] as const) {
+  for (const k of ["status", "stock", "condition", "featured", "gmc", "warranty", "weightLbs"] as const) {
     if (edit[k] !== undefined) set[k] = edit[k];
   }
   for (const k of ["categoryId", "brandId"] as const) {

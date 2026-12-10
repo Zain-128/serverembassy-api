@@ -35,7 +35,35 @@ export const EXPORT_COLUMNS = [
   "availability",
   "google_product_category",
   "custom_label_0",
+  "gmc",
 ] as const;
+
+/**
+ * Google Merchant Center feed: only attributes Google reads. The description is the
+ * detail description when one is written.
+ */
+export const GOOGLE_FEED_COLUMNS = [
+  "id",
+  "title",
+  "description",
+  "link",
+  "image_link",
+  "additional_image_link",
+  "availability",
+  "price",
+  "sale_price",
+  "brand",
+  "gtin",
+  "mpn",
+  "identifier_exists",
+  "condition",
+  "google_product_category",
+  "product_type",
+  "shipping_weight",
+  "custom_label_0",
+] as const;
+
+type Column = (typeof EXPORT_COLUMNS)[number];
 
 const CONDITION_TO_FEED: Record<string, string> = {
   new: "new",
@@ -62,7 +90,15 @@ function money(n: unknown) {
   return Number.isFinite(v) ? v.toFixed(2) : "";
 }
 
-type ExportOptions = { ids?: string[]; q?: string; store?: string; categorySlug?: string; brandSlug?: string };
+type ExportOptions = {
+  ids?: string[];
+  q?: string;
+  store?: string;
+  categorySlug?: string;
+  brandSlug?: string;
+  /** Only products marked for Google Merchant Center. */
+  gmcOnly?: boolean;
+};
 
 /** The category and all its subcategories. */
 async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> {
@@ -80,6 +116,7 @@ async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> 
 async function exportFilter(opts: ExportOptions) {
   if (opts.ids?.length) return { _id: { $in: cleanIds(opts.ids) } };
   const and: Record<string, unknown>[] = [];
+  if (opts.gmcOnly) and.push({ gmc: true, status: "published" });
   if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
   if (opts.brandSlug) {
     const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();
@@ -108,7 +145,9 @@ async function exportFilter(opts: ExportOptions) {
 export async function exportProductsCsv(
   opts: ExportOptions,
   write: (chunk: string) => void,
+  layout: "full" | "google" = "full",
 ): Promise<number> {
+  const columns: readonly Column[] = layout === "google" ? GOOGLE_FEED_COLUMNS : EXPORT_COLUMNS;
   const [brands, categories] = await Promise.all([
     Brand.find().select("name").lean(),
     Category.find().select("name parentId").lean(),
@@ -131,7 +170,8 @@ export async function exportProductsCsv(
     return path;
   };
 
-  write("﻿" + EXPORT_COLUMNS.join(",") + "\r\n");
+  // Google reads plain UTF-8; the byte-order mark is for spreadsheet apps.
+  write((layout === "google" ? "" : "﻿") + columns.join(",") + "\r\n");
   let count = 0;
   const cursor = Product.find(await exportFilter(opts)).sort({ createdAt: -1 }).lean().cursor();
   for await (const p of cursor) {
@@ -144,7 +184,7 @@ export async function exportProductsCsv(
       .filter(Boolean);
     const inStock = p.status === "published" && Number(p.stock) > 0;
     const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty };
-    const row: Record<(typeof EXPORT_COLUMNS)[number], unknown> = {
+    const row: Record<Column, unknown> = {
       id: String(p._id),
       sku: p.sku,
       title: p.title,
@@ -172,8 +212,14 @@ export async function exportProductsCsv(
       availability: inStock ? "in stock" : "out of stock",
       google_product_category: p.googleProductCategory,
       custom_label_0: p.customLabel0,
+      gmc: p.gmc ? "yes" : "no",
     };
-    write(EXPORT_COLUMNS.map((c) => csvCell(row[c])).join(",") + "\r\n");
+    if (layout === "google") {
+      row.description = String(p.detailDescription || "").trim() || p.description || p.title;
+      // Google wants the unit with the weight.
+      row.shipping_weight = p.weightLbs != null ? `${p.weightLbs} lb` : "";
+    }
+    write(columns.map((c) => csvCell(row[c])).join(",") + "\r\n");
     count++;
   }
   return count;
