@@ -2,6 +2,7 @@ import { Types, isValidObjectId, type AnyBulkWriteOperation } from "mongoose";
 import { Brand, Category, Product, PRODUCT_CONDITIONS, PUBLISH_STATUSES } from "../models/index.js";
 import { mirrorPendingInBackground } from "./image-mirror.service.js";
 import { withSeoDefaults } from "./product.service.js";
+import { normalizeGtin } from "../lib/gtin.js";
 import { AppError } from "../lib/errors.js";
 
 /**
@@ -268,7 +269,6 @@ async function fieldsFromRow(
     ["metaTitle", "metaTitle"],
     ["metaDescription", "metaDescription"],
     ["link", "link"],
-    ["gtin", "gtin"],
     ["googleProductCategory", "googleProductCategory"],
     ["customLabel0", "customLabel0"],
     ["shipping", "shipping"],
@@ -277,6 +277,11 @@ async function fieldsFromRow(
     const v = clean(row[from]);
     if (v) set[to] = v;
   }
+
+  // A GTIN mangled by a spreadsheet ("8.86113E+11") or with a wrong check digit is
+  // dropped: Google rejects it, and brand + MPN still identify the product.
+  const gtin = normalizeGtin(clean(row.gtin));
+  if (gtin) set.gtin = gtin;
 
   if (clean(row.brand)) set.brandId = await brands.resolve(clean(row.brand));
   if (clean(row.productType)) set.categoryId = await categories.resolve(clean(row.productType));
