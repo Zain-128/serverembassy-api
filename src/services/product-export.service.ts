@@ -1,16 +1,22 @@
 import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
+import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
 
 /**
  * Product CSV export in the same Google Shopping layout the admin bulk import
  * reads (ImportPage EXPECTED_COLUMNS / product-import.service), so an exported file
- * can be edited and uploaded again.
+ * can be edited and uploaded again. `id` is the product's own id; the import matches
+ * rows on `mpn`. Column names follow Google Merchant Center where one exists.
  */
 export const EXPORT_COLUMNS = [
   "id",
+  "sku",
   "title",
   "description",
+  "detail_description",
+  "meta_title",
+  "meta_description",
   "link",
   "price",
   "sale_price",
@@ -18,6 +24,8 @@ export const EXPORT_COLUMNS = [
   "gtin",
   "condition",
   "image_link",
+  "additional_image_link",
+  "identifier_exists",
   "mpn",
   "product_type",
   "quantity",
@@ -54,10 +62,30 @@ function money(n: unknown) {
   return Number.isFinite(v) ? v.toFixed(2) : "";
 }
 
-/** Mongo filter for an export: chosen ids, or every product of the store matching the search. */
-function exportFilter(opts: { ids?: string[]; q?: string; store?: string }) {
+type ExportOptions = { ids?: string[]; q?: string; store?: string; categorySlug?: string; brandSlug?: string };
+
+/** The category and all its subcategories. */
+async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> {
+  const all = await Category.find().select("slug parentId").lean();
+  const root = all.find((c) => c.slug === slug);
+  if (!root) throw new AppError(404, "Category not found");
+  const ids = [root._id as Types.ObjectId];
+  for (let i = 0; i < ids.length; i++) {
+    for (const c of all) if (c.parentId && String(c.parentId) === String(ids[i])) ids.push(c._id as Types.ObjectId);
+  }
+  return ids;
+}
+
+/** Mongo filter for an export: chosen ids, or every product of the store matching the search and filters. */
+async function exportFilter(opts: ExportOptions) {
   if (opts.ids?.length) return { _id: { $in: cleanIds(opts.ids) } };
   const and: Record<string, unknown>[] = [];
+  if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
+  if (opts.brandSlug) {
+    const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();
+    if (!brand) throw new AppError(404, "Brand not found");
+    and.push({ brandId: brand._id });
+  }
   if ((opts.store || "").toLowerCase().trim() === "luckygirl") {
     and.push({ $or: [{ store: "luckygirl" }, { type: "luckygirl" }] });
   } else {
@@ -78,7 +106,7 @@ function exportFilter(opts: { ids?: string[]; q?: string; store?: string }) {
 
 /** Writes the CSV (header + one line per product) through `write`, streaming from Mongo. */
 export async function exportProductsCsv(
-  opts: { ids?: string[]; q?: string; store?: string },
+  opts: ExportOptions,
   write: (chunk: string) => void,
 ): Promise<number> {
   const [brands, categories] = await Promise.all([
@@ -105,7 +133,7 @@ export async function exportProductsCsv(
 
   write("﻿" + EXPORT_COLUMNS.join(",") + "\r\n");
   let count = 0;
-  const cursor = Product.find(exportFilter(opts)).sort({ createdAt: -1 }).lean().cursor();
+  const cursor = Product.find(await exportFilter(opts)).sort({ createdAt: -1 }).lean().cursor();
   for await (const p of cursor) {
     const price = Number(p.price);
     const compare = Number(p.compareAtPrice);
@@ -115,17 +143,26 @@ export async function exportProductsCsv(
       .map((i) => i.url)
       .filter(Boolean);
     const inStock = p.status === "published" && Number(p.stock) > 0;
+    const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty };
     const row: Record<(typeof EXPORT_COLUMNS)[number], unknown> = {
-      id: p.sku,
+      id: String(p._id),
+      sku: p.sku,
       title: p.title,
       description: p.description,
-      link: p.link,
+      detail_description: p.detailDescription,
+      meta_title: p.metaTitle || defaultMetaTitle(seo),
+      meta_description: p.metaDescription || defaultMetaDescription(seo),
+      // Always this storefront's own page, never the supplier's address the feed came with.
+      link: productUrl(p.slug, opts.store),
       price: money(onSale ? compare : price),
       sale_price: onSale ? money(price) : "",
       brand: brandName.get(String(p.brandId)) ?? "",
       gtin: p.gtin,
       condition: CONDITION_TO_FEED[String(p.condition)] ?? "new",
-      image_link: images.join("|"),
+      image_link: images[0] ?? "",
+      additional_image_link: images.slice(1, 11).join(","),
+      // Google needs two of brand / GTIN / MPN to call a product identifiable.
+      identifier_exists: (p.gtin ? 1 : 0) + (p.mpn ? 1 : 0) + (p.brandId ? 1 : 0) >= 2 ? "yes" : "no",
       mpn: p.mpn,
       product_type: categoryPath(p.categoryId),
       quantity: p.stock ?? 0,

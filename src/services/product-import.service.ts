@@ -1,6 +1,7 @@
 import { Types, isValidObjectId, type AnyBulkWriteOperation } from "mongoose";
 import { Brand, Category, Product, PRODUCT_CONDITIONS, PUBLISH_STATUSES } from "../models/index.js";
 import { mirrorPendingInBackground } from "./image-mirror.service.js";
+import { withSeoDefaults } from "./product.service.js";
 import { AppError } from "../lib/errors.js";
 
 /**
@@ -26,6 +27,9 @@ export type ProductFeedRow = {
   id?: string;
   title?: string;
   description?: string;
+  detailDescription?: string;
+  metaTitle?: string;
+  metaDescription?: string;
   link?: string;
   price?: string | number;
   salePrice?: string | number;
@@ -33,6 +37,8 @@ export type ProductFeedRow = {
   condition?: string;
   gtin?: string;
   imageLink?: string;
+  additionalImageLink?: string;
+  identifierExists?: string;
   mpn?: string;
   productType?: string;
   quantity?: string | number;
@@ -258,6 +264,9 @@ async function fieldsFromRow(
   for (const [from, to] of [
     ["title", "title"],
     ["description", "description"],
+    ["detailDescription", "detailDescription"],
+    ["metaTitle", "metaTitle"],
+    ["metaDescription", "metaDescription"],
     ["link", "link"],
     ["gtin", "gtin"],
     ["googleProductCategory", "googleProductCategory"],
@@ -293,10 +302,13 @@ async function fieldsFromRow(
     else unset.compareAtPrice = "";
   }
 
-  const imageLink = clean(row.imageLink);
+  // image_link may hold several addresses separated by "|" (older exports);
+  // additional_image_link is Google's comma-separated list of the other pictures.
+  const imageLink = [clean(row.imageLink), clean(row.additionalImageLink).replace(/,\s*(?=https?:\/\/)/g, "|")]
+    .filter(Boolean)
+    .join("|");
   if (imageLink) {
-    set.images = imageLink
-      .split("|")
+    set.images = [...new Set(imageLink.split("|").map((u) => u.trim()))]
       .map((u) => u.trim())
       .filter(Boolean)
       .map((url, i) => ({ url, altText: clean(row.title), sortOrder: i, isPrimary: i === 0 }));
@@ -369,16 +381,19 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
         throw new Error(`new product needs ${missing.map((m) => (m === "productType" ? "product_type" : m)).join(", ")}`);
       }
       const { set } = await fieldsFromRow(row, brands, categories);
-      await Product.create({
-        status: "published",
-        stock: 1,
-        ...set,
-        mpn: rawMpn,
-        sku: await freeValue("sku", rawMpn),
-        slug: await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn)),
-        store,
-        type: store,
-      });
+      const slug = await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn));
+      await Product.create(
+        withSeoDefaults({
+          status: "published",
+          stock: 1,
+          ...set,
+          mpn: rawMpn,
+          sku: await freeValue("sku", rawMpn),
+          slug,
+          store,
+          type: store,
+        }),
+      );
       result.created++;
     } catch (e) {
       result.errors.push({ mpn: rawMpn || "(blank)", error: e instanceof Error ? e.message : "Unknown error" });
