@@ -157,6 +157,8 @@ const productSchema = new Schema(
     gtin: { type: String, default: "", index: true },
     mpn: { type: String, default: "", index: true },
     googleProductCategory: { type: String, default: "" },
+    /** Listed in the daily Google Merchant Center feed (feeds/google-merchant.csv). */
+    gmc: { type: Boolean, default: false, index: true },
     customLabel0: { type: String, default: "" },
     shipping: { type: String, default: "" },
     tax: { type: String, default: "" },
