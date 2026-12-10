@@ -81,6 +81,9 @@ const productBody = z.object({
   brandId: z.string().min(1),
   categoryId: z.string().min(1),
   description: z.string().optional(),
+  detailDescription: z.string().max(100_000).optional(),
+  metaTitle: z.string().max(300).optional(),
+  metaDescription: z.string().max(500).optional(),
   features: z.array(z.string()).optional(),
   specs: z.array(z.object({ label: z.string(), value: z.string() })).optional(),
   condition: z.enum(PRODUCT_CONDITIONS).optional(),
@@ -164,6 +167,8 @@ const adminListQuery = z.object({
 
 const productListQuery = adminListQuery.extend({
   status: z.enum(PUBLISH_STATUSES).optional(),
+  categorySlug: z.string().optional(),
+  brandSlug: z.string().optional(),
 });
 
 const orderListQuery = adminListQuery.extend({
@@ -183,6 +188,8 @@ router.get(
           limit: q.limit ?? 50,
           q: q.q,
           status: q.status,
+          categorySlug: q.categorySlug,
+          brandSlug: q.brandSlug,
           store: target,
           type: target,
         },
@@ -284,7 +291,15 @@ router.post(
 router.post(
   "/products/export",
   productManagers,
-  validateBody(z.object({ ids: bulkIds.optional(), q: z.string().optional(), store: z.string().optional() })),
+  validateBody(
+    z.object({
+      ids: bulkIds.optional(),
+      q: z.string().optional(),
+      store: z.string().optional(),
+      categorySlug: z.string().optional(),
+      brandSlug: z.string().optional(),
+    }),
+  ),
   async (req, res, next) => {
     try {
       const stamp = new Date().toISOString().slice(0, 10);
@@ -304,6 +319,9 @@ const feedRow = z.object({
   id: feedCell,
   title: feedCell,
   description: feedCell,
+  detailDescription: feedCell,
+  metaTitle: feedCell,
+  metaDescription: feedCell,
   link: feedCell,
   price: feedCell,
   salePrice: feedCell,
@@ -311,6 +329,8 @@ const feedRow = z.object({
   condition: feedCell,
   gtin: feedCell,
   imageLink: feedCell,
+  additionalImageLink: feedCell,
+  identifierExists: feedCell,
   mpn: feedCell,
   productType: feedCell,
   quantity: feedCell,

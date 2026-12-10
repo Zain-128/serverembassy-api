@@ -2,6 +2,7 @@ import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product, type PublishStatus } from "../models/index.js";
 import { AppError, mapDoc } from "../lib/errors.js";
 import { withMirroredImages } from "./image-mirror.service.js";
+import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
 
 const productPopulate = [
   { path: "brandId", select: "slug name" },
@@ -225,15 +226,34 @@ export async function getProductsByIds(ids: string[], publicOnly = true) {
   return docs.map((d) => mapProduct(d)!);
 }
 
+/** Fills an empty meta title, meta description and product link for a new product. */
+export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
+  const src = data as { title?: string; mpn?: string; sku?: string; condition?: string; warranty?: string; slug?: string };
+  const out: Record<string, unknown> = { ...data };
+  if (!String(out.metaTitle ?? "").trim()) out.metaTitle = defaultMetaTitle(src);
+  if (!String(out.metaDescription ?? "").trim()) out.metaDescription = defaultMetaDescription(src);
+  if (!String(out.link ?? "").trim() && src.slug) out.link = productUrl(src.slug, "serverembassy");
+  return out as T;
+}
+
 export async function createProduct(data: Record<string, unknown>) {
-  const doc = await Product.create(await withMirroredImages(data));
+  const doc = await Product.create(withSeoDefaults(await withMirroredImages(data)));
   const populated = await Product.findById(doc._id).populate(productPopulate);
   return mapProduct(populated)!;
 }
 
 export async function updateProduct(id: string, data: Record<string, unknown>) {
   if (!isValidObjectId(id)) throw new AppError(404, "Product not found");
-  const doc = await Product.findByIdAndUpdate(id, await withMirroredImages(data), { new: true }).populate(productPopulate);
+  let patch = await withMirroredImages(data);
+  // A meta field sent empty is filled again from the (possibly new) title.
+  if (["metaTitle", "metaDescription"].some((k) => k in patch && !String(patch[k] ?? "").trim())) {
+    const current = await Product.findById(id).select("title mpn sku condition warranty slug").lean();
+    if (!current) throw new AppError(404, "Product not found");
+    const filled: Record<string, unknown> = withSeoDefaults({ ...(current as Record<string, unknown>), ...patch, link: "x" });
+    patch = { ...patch };
+    for (const k of ["metaTitle", "metaDescription"]) if (k in patch && !String(patch[k] ?? "").trim()) patch[k] = filled[k];
+  }
+  const doc = await Product.findByIdAndUpdate(id, patch, { new: true }).populate(productPopulate);
   if (!doc) throw new AppError(404, "Product not found");
   return mapProduct(doc);
 }

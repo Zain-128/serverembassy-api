@@ -1,0 +1,70 @@
+/**
+ * Meta title / meta description defaults for products, and the public product address
+ * on each storefront. The storefronts add " | <site name>" to the title themselves.
+ */
+
+const CONDITION_LABEL: Record<string, string> = {
+  new: "New",
+  certified_refurbished: "Certified refurbished",
+  used: "Used",
+};
+
+/** Storefront origins, overridable per store with <STORE>_SITE_URL (e.g. SERVEREMBASSY_SITE_URL). */
+const SITE_ORIGINS: Record<string, string> = {
+  serverembassy: "https://serverembassy.com",
+  powerline: "https://powerlinedevices.com",
+};
+
+export function storeOrigin(store?: string): string {
+  const key = (store || "serverembassy").toLowerCase().trim();
+  const fromEnv = process.env[`${key.toUpperCase()}_SITE_URL`];
+  return (fromEnv || SITE_ORIGINS[key] || SITE_ORIGINS.serverembassy).replace(/\/$/, "");
+}
+
+/** Public product page, e.g. https://serverembassy.com/product/<slug>. */
+export function productUrl(slug: string, store?: string): string {
+  return `${storeOrigin(store)}/product/${slug}`;
+}
+
+/** Cuts at a word boundary so the result is at most `max` characters. */
+function clip(text: string, max: number): string {
+  const t = text.replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max + 1);
+  const space = cut.lastIndexOf(" ");
+  return (space > max * 0.6 ? cut.slice(0, space) : t.slice(0, max)).replace(/[\s,;:(\-–—]+$/, "");
+}
+
+type SeoSource = {
+  title?: string;
+  mpn?: string;
+  sku?: string;
+  condition?: string;
+  warranty?: string;
+};
+
+/** "691854-B21 - HP 200GB SATA SSD" → "691854-B21 HP 200GB SATA SSD", at most 60 characters. */
+export function defaultMetaTitle(p: SeoSource): string {
+  const title = (p.title || p.mpn || p.sku || "").replace(/\s+[-–—|]\s+/g, " ");
+  return clip(title, 60);
+}
+
+/** A 160-character summary: what it is, condition, warranty, shipping. */
+export function defaultMetaDescription(p: SeoSource): string {
+  const code = (p.mpn || p.sku || "").trim();
+  let name = (p.title || "").replace(/\s+/g, " ").trim();
+  // Titles usually start with the part number; say it once, in brackets.
+  if (code && name.toLowerCase().startsWith(code.toLowerCase())) name = name.slice(code.length).replace(/^[\s\-–—|:]+/, "");
+  const condition = CONDITION_LABEL[String(p.condition)] ?? "";
+  const warranty = (p.warranty || "").trim();
+  const facts = [condition, warranty && !/warranty/i.test(warranty) ? `${warranty} warranty` : warranty].filter(Boolean).join(", ");
+  const bracket = code && name && !name.toLowerCase().includes(code.toLowerCase()) ? ` (${code})` : "";
+  const head = `Buy the ${name || code}${bracket}.`;
+  const factLine = facts ? ` ${facts}.` : "";
+  // Longest version that fits in 160 characters; a very long title is cut instead.
+  for (const tail of [" Tested, in stock and shipped fast across the US.", " Fast US shipping.", ""]) {
+    const text = `${head}${factLine}${tail}`;
+    if (text.length <= 160) return text;
+  }
+  return `${clip(`Buy the ${name || code}`, 160 - factLine.length - 2)}….${factLine}`.slice(0, 160);
+}

@@ -123,6 +123,11 @@ const productSchema = new Schema(
     brandId: { type: Schema.Types.ObjectId, ref: "Brand", required: true, index: true },
     categoryId: { type: Schema.Types.ObjectId, ref: "Category", required: true, index: true },
     description: { type: String, default: "" },
+    /** Long product description (the full write-up shown on the product page). */
+    detailDescription: { type: String, default: "" },
+    /** <title> and meta description; the storefronts add the site name to the title. */
+    metaTitle: { type: String, default: "" },
+    metaDescription: { type: String, default: "" },
     features: { type: [String], default: [] },
     specs: { type: [{ label: String, value: String }], default: [] },
     condition: { type: String, enum: PRODUCT_CONDITIONS, default: "new" },
