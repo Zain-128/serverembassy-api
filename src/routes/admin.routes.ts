@@ -7,6 +7,9 @@ import {
   QUOTE_STATUSES,
   TAX_EXEMPT_STATUSES,
   COUPON_TYPES,
+  DOCUMENT_TYPES,
+  DOCUMENT_STATUSES,
+  DOCUMENT_PAYMENT_METHODS,
 } from "../models/index.js";
 import * as productService from "../services/product.service.js";
 import * as catalogService from "../services/catalog.service.js";
@@ -20,6 +23,7 @@ import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import * as analyticsService from "../services/analytics.service.js";
+import * as documentService from "../services/document.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
@@ -1046,5 +1050,196 @@ router.delete(
     }
   },
 );
+
+// ── Estimates, invoices and purchase orders ─────────────────────────────────
+
+const docStaff = requireStaff(["super_admin", "admin", "sales", "finance"]);
+const docParty = z
+  .object({
+    name: z.string().max(200).optional(),
+    company: z.string().max(200).optional(),
+    address: z.string().max(1000).optional(),
+    phone: z.string().max(60).optional(),
+    email: z.string().max(200).optional(),
+  })
+  .partial();
+const docBody = z.object({
+  type: z.enum(DOCUMENT_TYPES).optional(),
+  number: z.string().max(40).optional(),
+  date: z.string().max(40).optional(),
+  dueDate: z.string().max(40).nullable().optional(),
+  status: z.enum(DOCUMENT_STATUSES).optional(),
+  party: docParty.optional(),
+  shipTo: docParty.optional(),
+  items: z
+    .array(
+      z.object({
+        sku: z.string().max(120).optional(),
+        description: z.string().max(1000).optional(),
+        details: z.string().max(4000).optional(),
+        qty: z.coerce.number().min(0).max(1_000_000).optional(),
+        rate: z.coerce.number().min(0).max(100_000_000).optional(),
+        tax: z.coerce.number().min(0).max(100_000_000).optional(),
+      }),
+    )
+    .max(200)
+    .optional(),
+  shipping: z.coerce.number().min(0).max(10_000_000).optional(),
+  ccFeePercent: z.coerce.number().min(0).max(20).optional(),
+  notes: z.string().max(4000).optional(),
+});
+
+router.get("/documents/settings", docStaff, async (_req, res, next) => {
+  try {
+    res.json(await documentService.getSettings());
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put(
+  "/documents/settings",
+  requireStaff(["super_admin", "admin", "finance"]),
+  validateBody(
+    z.object({
+      bankDetails: z.string().max(2000).optional(),
+      ccFeePercent: z.coerce.number().min(0).max(20).optional(),
+      footer: z.string().max(300).optional(),
+      itemDetails: z.string().max(4000).optional(),
+      estimateValidDays: z.coerce.number().int().min(0).max(365).optional(),
+      invoiceDueDays: z.coerce.number().int().min(0).max(365).optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await documentService.updateSettings(req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.get("/documents/defaults/:type", docStaff, async (req, res, next) => {
+  try {
+    const type = z.enum(DOCUMENT_TYPES).parse(req.params.type);
+    res.json(await documentService.newDocumentDefaults(type));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/documents", docStaff, async (req, res, next) => {
+  try {
+    const type = req.query.type ? z.enum(DOCUMENT_TYPES).parse(req.query.type) : undefined;
+    res.json(
+      await documentService.listDocuments({
+        type,
+        q: typeof req.query.q === "string" ? req.query.q : undefined,
+        status: typeof req.query.status === "string" ? req.query.status : undefined,
+        page: req.query.page ? Number(req.query.page) : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+      }),
+    );
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/documents/:id", docStaff, async (req, res, next) => {
+  try {
+    res.json(await documentService.getDocument(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/documents", docStaff, validateBody(docBody.extend({ type: z.enum(DOCUMENT_TYPES) })), async (req, res, next) => {
+  try {
+    res.status(201).json(await documentService.createDocument(req.body, req.auth?.email ?? ""));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.patch("/documents/:id", docStaff, validateBody(docBody.omit({ type: true })), async (req, res, next) => {
+  try {
+    res.json(await documentService.updateDocument(String(req.params.id), req.body));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.delete("/documents/:id", docStaff, async (req, res, next) => {
+  try {
+    res.json(await documentService.deleteDocument(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/documents/:id/convert", docStaff, async (req, res, next) => {
+  try {
+    res.status(201).json(await documentService.convertToInvoice(String(req.params.id), req.auth?.email ?? ""));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/documents/:id/send",
+  docStaff,
+  validateBody(z.object({ to: z.string().email().max(200).optional().or(z.literal("")), message: z.string().max(2000).optional() })),
+  async (req, res, next) => {
+    try {
+      res.json(await documentService.sendDocument(String(req.params.id), req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.post("/documents/:id/payment-link", docStaff, async (req, res, next) => {
+  try {
+    res.json(await documentService.createPaymentLinkFor(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/documents/:id/refresh-payment", docStaff, async (req, res, next) => {
+  try {
+    res.json(await documentService.refreshPaymentById(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/documents/:id/mark-paid",
+  requireStaff(["super_admin", "admin", "finance", "sales"]),
+  validateBody(
+    z.object({
+      method: z.enum(DOCUMENT_PAYMENT_METHODS),
+      reference: z.string().max(200).optional(),
+      amount: z.coerce.number().min(0).max(100_000_000).optional(),
+      paidAt: z.string().max(40).optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await documentService.markPaid(String(req.params.id), req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.post("/documents/:id/mark-unpaid", requireStaff(["super_admin", "admin", "finance"]), async (req, res, next) => {
+  try {
+    res.json(await documentService.markUnpaid(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
 
 export default router;

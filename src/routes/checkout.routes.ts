@@ -6,6 +6,7 @@ import * as orderService from "../services/order.service.js";
 import * as contactService from "../services/contact.service.js";
 import * as stripeService from "../services/stripe.service.js";
 import * as squareService from "../services/square.service.js";
+import * as documentService from "../services/document.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import * as catalogService from "../services/catalog.service.js";
 import { validateBody } from "../middleware/validate.js";
@@ -355,6 +356,11 @@ router.post("/square/webhook", async (req, res) => {
     const event = req.body as { type?: string; data?: { object?: { payment?: any } } };
     const payment = event?.data?.object?.payment;
     if (event?.type?.startsWith("payment.") && payment?.id) {
+      // Payment-link payments on admin invoices (Estimates & Invoices).
+      if (await documentService.handleSquarePayment(payment).catch(() => false)) {
+        res.json({ received: true });
+        return;
+      }
       const next = squareService.paymentStatusFromSquare(payment);
       if (next) {
         const order = await Order.findOne({ paymentProvider: "square", paymentIntentId: payment.id });

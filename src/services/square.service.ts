@@ -51,19 +51,19 @@ export function getPublicSquareConfig(store: StoreId) {
 
 type SquareError = { code?: string; detail?: string; category?: string };
 
-async function call<T>(store: StoreId, path: string, body: unknown): Promise<T> {
+async function call<T>(store: StoreId, path: string, body: unknown, method: "POST" | "GET" = "POST"): Promise<T> {
   const cfg = getSquareConfig(store);
   if (!cfg.enabled) {
     throw new AppError(503, "Card payments are not configured for this store. Please choose wire or ACH transfer.");
   }
   const res = await fetch(`${cfg.baseUrl}${path}`, {
-    method: "POST",
+    method,
     headers: {
       Authorization: `Bearer ${cfg.accessToken}`,
       "Square-Version": SQUARE_VERSION,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify(body),
+    ...(method === "POST" ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(30_000),
   });
   const data = (await res.json().catch(() => ({}))) as T & { errors?: SquareError[] };
@@ -170,4 +170,47 @@ export function paymentStatusFromSquare(payment: {
     default:
       return null; // PENDING: still clearing
   }
+}
+
+/**
+ * A Square-hosted checkout page for a fixed amount (an invoice's "Pay Now").
+ * The customer pays by card (or other methods the Square account allows) and
+ * Square creates an order we can look up to see whether it was paid.
+ */
+export async function createPaymentLink(opts: {
+  store: StoreId;
+  name: string;
+  amountCents: number;
+  reference: string;
+  email?: string;
+  redirectUrl?: string;
+}): Promise<{ id: string; url: string; orderId: string }> {
+  const cfg = getSquareConfig(opts.store);
+  const { payment_link } = await call<{ payment_link: { id: string; url: string; order_id: string } }>(
+    opts.store,
+    "/v2/online-checkout/payment-links",
+    {
+      idempotency_key: randomUUID(),
+      quick_pay: {
+        name: opts.name.slice(0, 255),
+        price_money: { amount: opts.amountCents, currency: "USD" },
+        location_id: cfg.locationId,
+      },
+      payment_note: opts.reference.slice(0, 500),
+      ...(opts.redirectUrl ? { checkout_options: { redirect_url: opts.redirectUrl } } : {}),
+      ...(opts.email ? { pre_populated_data: { buyer_email: opts.email } } : {}),
+    },
+  );
+  return { id: payment_link.id, url: payment_link.url, orderId: payment_link.order_id };
+}
+
+/** Whether a payment-link order has been paid in full, and how much was paid (dollars). */
+export async function getOrderPayment(store: StoreId, orderId: string): Promise<{ paid: boolean; amount: number; paymentId: string }> {
+  const { order } = await call<{
+    order: { state?: string; tenders?: Array<{ id?: string; payment_id?: string; amount_money?: { amount?: number } }>; net_amount_due_money?: { amount?: number } };
+  }>(store, `/v2/orders/${encodeURIComponent(orderId)}`, undefined, "GET");
+  const tenders = order.tenders ?? [];
+  const amount = tenders.reduce((sum, t) => sum + (t.amount_money?.amount ?? 0), 0) / 100;
+  const paid = order.state === "COMPLETED" || (tenders.length > 0 && (order.net_amount_due_money?.amount ?? 0) === 0);
+  return { paid, amount, paymentId: tenders[0]?.payment_id || tenders[0]?.id || "" };
 }

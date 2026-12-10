@@ -657,3 +657,28 @@ ${noteHtml}
 
   return { subject: `${copy.subject} · Order #${input.orderNumber}`, html };
 }
+
+/** Send one email with the store's SMTP settings. False when SMTP is not configured or sending fails. */
+export async function sendEmail(opts: { to: string; subject: string; html: string; fromName: string; replyTo?: string }): Promise<boolean> {
+  const transport = getTransporter();
+  if (!transport) {
+    console.warn("⚠️ [Email] SMTP not configured. Skipping email:", opts.subject);
+    return false;
+  }
+  const cfg = getSmtpConfig();
+  try {
+    await transport.sendMail({
+      from: `"${opts.fromName.replace(/"/g, "")}" <${cfg.user}>`,
+      to: opts.to,
+      replyTo: opts.replyTo || cfg.notifyEmail,
+      subject: opts.subject,
+      html: opts.html,
+    });
+    return true;
+  } catch (err) {
+    console.error(`❌ [Email] "${opts.subject}" failed:`, err);
+    return false;
+  }
+}
+
+export { escapeHtml };

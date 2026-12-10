@@ -12,6 +12,7 @@ import storeRoutes from "./routes/store.routes.js";
 import checkoutRoutes from "./routes/checkout.routes.js";
 import adminRoutes from "./routes/admin.routes.js";
 import { feedPath } from "./services/feed.service.js";
+import * as documentService from "./services/document.service.js";
 import aiAgentRoutes from "./routes/ai-agent.routes.js";
 
 export function createApp() {
@@ -37,6 +38,48 @@ export function createApp() {
     res.sendFile(file, { dotfiles: "deny" }, (err) => {
       if (err && !res.headersSent) res.status(404).json({ error: "Feed not generated yet" });
     });
+  });
+  // Customer-facing estimate / invoice / purchase order (serverembassy.com/documents/<token>
+  // rewrites here). The token is the only key, so the page is noindex and never cached.
+  const documentHeaders = (res: express.Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Robots-Tag", "noindex, nofollow");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'none'; style-src 'unsafe-inline'; img-src https: data:; script-src-attr 'unsafe-inline'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+    );
+  };
+  app.get("/documents/:token", async (req, res, next) => {
+    try {
+      const doc = await documentService.getByToken(String(req.params.token));
+      if (!doc) return next();
+      await documentService.markViewed(doc);
+      const paidNotice = req.query.paid === "1";
+      if (doc.type === "invoice" && doc.status !== "paid" && doc.payment?.squareOrderId) {
+        await documentService.refreshPayment(doc).catch((err) => console.error("Invoice payment check failed:", err));
+      }
+      documentHeaders(res);
+      res.type("html").send(await documentService.renderDocumentHtml(doc, { paidNotice }));
+    } catch (e) {
+      next(e);
+    }
+  });
+  app.get("/documents/:token/pay", async (req, res, next) => {
+    try {
+      const doc = await documentService.getByToken(String(req.params.token));
+      if (!doc) return next();
+      const url = await documentService.ensurePaymentLink(doc);
+      res.setHeader("Cache-Control", "no-store");
+      res.redirect(303, url);
+    } catch (e) {
+      // Paid, void or Square unavailable: back to the invoice page, which says why.
+      console.error("Invoice pay link failed:", e);
+      const doc = await documentService.getByToken(String(req.params.token)).catch(() => null);
+      if (doc) return res.redirect(303, documentService.publicUrl(doc.publicToken));
+      next(e);
+    }
   });
   app.use(helmet());
   app.use(compression());
