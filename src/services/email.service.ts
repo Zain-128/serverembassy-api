@@ -2,11 +2,12 @@ import nodemailer, { type Transporter } from "nodemailer";
 import { storeOrigin } from "../lib/product-seo.js";
 
 function getSmtpConfig() {
-  const host = process.env.SMTP_HOST || "smtp.hostinger.com";
+  // Mail settings come only from the environment: with no SMTP_USER/SMTP_PASS, emails are skipped.
+  const host = process.env.SMTP_HOST || "";
   const port = Number(process.env.SMTP_PORT || 465);
   const secure = process.env.SMTP_SECURE === "false" ? false : port === 465;
-  const user = process.env.SMTP_USER || "authorinquiry@barnesnnobel.com";
-  const pass = process.env.SMTP_PASS || "vix1-teqo-g87p-kvng";
+  const user = process.env.SMTP_USER || "";
+  const pass = process.env.SMTP_PASS || "";
   const from = process.env.SMTP_FROM || `"Power Line & Server Embassy" <${user}>`;
   const notifyEmail = process.env.NOTIFY_EMAIL || process.env.ADMIN_EMAIL || "info@360webcoders.com";
 
@@ -17,7 +18,7 @@ let transporter: Transporter | null = null;
 
 function getTransporter(): Transporter | null {
   const cfg = getSmtpConfig();
-  if (!cfg.user || !cfg.pass) return null;
+  if (!cfg.host || !cfg.user || !cfg.pass) return null;
   if (!transporter) {
     transporter = nodemailer.createTransport({
       host: cfg.host,
