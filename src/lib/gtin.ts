@@ -7,6 +7,12 @@ export function normalizeGtin(value: unknown): string | null {
   if (!raw) return "";
   const digits = raw.replace(/[\s-]/g, "");
   if (!/^\d+$/.test(digits)) return null;
+  // An 11-digit UPC usually lost its leading zero in a spreadsheet.
+  if (digits.length === 11) return validGtin(`0${digits}`);
+  return validGtin(digits);
+}
+
+function validGtin(digits: string): string | null {
   if (![8, 12, 13, 14].includes(digits.length)) return null;
   // Check digit: weights 3,1,3,1... from the right, excluding the check digit itself.
   let sum = 0;
