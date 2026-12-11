@@ -673,9 +673,10 @@ export async function listQuotes(filterParam?: { store?: string; type?: string }
   return docs.map((d) => mapDoc(d));
 }
 
-export async function listQuotesPaginated(query: PaginationQuery & { store?: string; type?: string }) {
+export async function listQuotesPaginated(query: PaginationQuery & { store?: string; type?: string; kind?: string }) {
   const { page, limit, skip } = paginate(query);
   const filter: Record<string, unknown> = {};
+  if (query.kind === "rfq" || query.kind === "rma" || query.kind === "b2b") filter.kind = query.kind;
   const target = query.type || query.store;
   if (target && target !== "all") {
     const norm = normalizeStoreType(target);
@@ -695,7 +696,8 @@ export async function listQuotesPaginated(query: PaginationQuery & { store?: str
 }
 
 export async function createQuote(data: Record<string, unknown>) {
-  const doc = await Quote.create(data);
+  const { quoteKindOf } = await import("./store-mail.service.js");
+  const doc = await Quote.create({ ...data, kind: quoteKindOf(data as { kind?: string; partNumber?: string; message?: string }) });
   // Asynchronously dispatch email alerts (admin notification & customer acknowledgment)
   sendQuoteAlert(doc as any).catch((mailErr) => {
     console.error("❌ Failed to send quote notification email:", mailErr);

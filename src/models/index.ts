@@ -350,6 +350,8 @@ const quoteSchema = new Schema(
     targetPrice: Number,
     message: String,
     status: { type: String, enum: QUOTE_STATUSES, default: "new", index: true },
+    /** What the form was: a request for quotation, a return (RMA) or a B2B / procurement inquiry. */
+    kind: { type: String, enum: ["rfq", "rma", "b2b"], default: "rfq", index: true },
     assignedTo: { type: Schema.Types.ObjectId, ref: "StaffUser" },
     store: { type: String, default: "powerline", index: true },
     type: { type: String, default: "powerline", index: true },
@@ -548,3 +550,48 @@ const documentSettingsSchema = new Schema(
 export const SalesDocument = model("SalesDocument", salesDocumentSchema);
 export const DocumentSettings = model("DocumentSettings", documentSettingsSchema);
 export type SalesDocumentDoc = InferSchemaType<typeof salesDocumentSchema> & { _id: Types.ObjectId };
+
+/** A mailbox the store sends from (e.g. rfq@serverembassy.com). The password is stored encrypted. */
+const mailAccountSchema = new Schema(
+  {
+    store: { type: String, default: "serverembassy", index: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
+    fromName: { type: String, default: "Server Embassy" },
+    /** SMTP login; usually the same as the email. */
+    username: { type: String, default: "" },
+    /** AES-256-GCM, see lib/secretBox. Empty = send through the main SMTP login. */
+    passwordEnc: { type: String, default: "" },
+    host: { type: String, default: "" },
+    port: { type: Number, default: 465 },
+    secure: { type: Boolean, default: true },
+    lastTestAt: { type: Date, default: null },
+    lastTestOk: { type: Boolean, default: null },
+    lastError: { type: String, default: "" },
+  },
+  { timestamps: true },
+);
+mailAccountSchema.index({ store: 1, email: 1 }, { unique: true });
+
+/** Admin-editable settings for one kind of email (order confirmation, RFQ received, ...). */
+const mailEventSchema = new Schema(
+  {
+    store: { type: String, default: "serverembassy", index: true },
+    key: { type: String, required: true },
+    enabled: { type: Boolean, default: true },
+    /** The mailbox (MailAccount email) it is sent from. */
+    fromEmail: { type: String, default: "" },
+    /** Team alerts: who receives them. */
+    to: { type: [String], default: [] },
+    cc: { type: [String], default: [] },
+    replyTo: { type: String, default: "" },
+    subject: { type: String, default: "" },
+    heading: { type: String, default: "" },
+    body: { type: String, default: "" },
+    button: { type: String, default: "" },
+  },
+  { timestamps: true },
+);
+mailEventSchema.index({ store: 1, key: 1 }, { unique: true });
+
+export const MailAccount = model("MailAccount", mailAccountSchema);
+export const MailEvent = model("MailEvent", mailEventSchema);
