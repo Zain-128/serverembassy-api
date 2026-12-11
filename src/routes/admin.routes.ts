@@ -1337,6 +1337,7 @@ router.put(
       fromEmail: z.string().max(200).optional(),
       to: z.array(z.string().max(200)).max(20).optional(),
       cc: z.array(z.string().max(200)).max(20).optional(),
+      bcc: z.array(z.string().max(200)).max(20).optional(),
       replyTo: z.string().max(200).optional(),
       subject: z.string().max(300).optional(),
       heading: z.string().max(300).optional(),

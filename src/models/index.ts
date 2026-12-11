@@ -583,6 +583,8 @@ const mailEventSchema = new Schema(
     /** Team alerts: who receives them. */
     to: { type: [String], default: [] },
     cc: { type: [String], default: [] },
+    /** Hidden copies: the customer doesn't see these addresses. */
+    bcc: { type: [String], default: [] },
     replyTo: { type: String, default: "" },
     subject: { type: String, default: "" },
     heading: { type: String, default: "" },
