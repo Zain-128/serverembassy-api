@@ -59,9 +59,29 @@ const BLOG_ROUTES: Array<[method: string, path: RegExp]> = [
   ["DELETE", /^\/blog\/[^/]+$/],
   ["POST", /^\/uploads$/],
 ];
+/**
+ * "sales" (sales agents): RFQ / RMA / B2B requests, contact inquiries, B2B
+ * clients, and estimates & invoices; products are read-only so they can add
+ * catalog items to an estimate. No orders, dashboard, analytics, settings,
+ * catalog editing or deletions.
+ */
+const SALES_ROUTES: Array<[method: string, path: RegExp]> = [
+  ["GET", /^\/quotes$/],
+  ["PATCH", /^\/quotes\/[^/]+\/status$/],
+  ["GET", /^\/messages$/],
+  ["PATCH", /^\/messages\/[^/]+$/],
+  ["GET", /^\/customers$/],
+  ["PATCH", /^\/customers\/[^/]+\/tax-exempt$/],
+  ["GET", /^\/documents(\/.*)?$/],
+  ["POST", /^\/documents(\/.*)?$/],
+  ["PATCH", /^\/documents\/[^/]+$/],
+  ["GET", /^\/products$/],
+  ["GET", /^\/products\/[^/]+$/],
+];
 const LIMITED_ROLES: Record<string, Array<[string, RegExp]>> = {
   uploader: PRODUCT_ROUTES,
   editor: [...PRODUCT_ROUTES, ...BLOG_ROUTES],
+  sales: SALES_ROUTES,
 };
 router.use((req, _res, next) => {
   const allowed = LIMITED_ROLES[req.auth?.role ?? ""];
