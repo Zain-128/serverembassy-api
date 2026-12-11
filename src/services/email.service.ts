@@ -48,6 +48,20 @@ function getStoreTitle(store?: string, type?: string): string {
   return "Power Line Devices";
 }
 
+/** Server Embassy order emails (confirmation, status updates, new-order alerts) come from this mailbox. */
+function seOrdersEmail(): string {
+  return (process.env.SERVEREMBASSY_ORDERS_EMAIL || "orders@serverembassy.com").trim();
+}
+
+const PAYMENT_LABEL: Record<string, string> = {
+  card: "Credit / debit card",
+  ach: "ACH bank transfer",
+  wire: "Wire transfer",
+  bank: "Bank transfer",
+  invoice: "Invoice",
+  po: "Purchase order",
+};
+
 function formatCurrency(val?: number): string {
   if (typeof val !== "number" || isNaN(val)) return "$0.00";
   return `$${val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -248,8 +262,8 @@ export async function sendOrderAlert(order: {
   const plOrdersEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
   const adminRecipients = isPl
     ? Array.from(new Set([plOrdersEmail, cfg.notifyEmail].filter(Boolean)))
-    : cfg.notifyEmail;
-  const replyToCustomer = isPl ? plOrdersEmail : cfg.notifyEmail;
+    : Array.from(new Set([seOrdersEmail(), cfg.notifyEmail].filter(Boolean)));
+  const replyToCustomer = isPl ? plOrdersEmail : seOrdersEmail();
 
   const itemsRows = (order.items || [])
     .map(
@@ -339,7 +353,7 @@ export async function sendOrderAlert(order: {
     </div>
   </div>`;
 
-  const customerHtml = `
+  const customerHtml = isPl ? `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
     <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
       <h2 style="margin: 0; font-size: 22px; font-weight: 700;">Order Confirmation</h2>
@@ -401,12 +415,12 @@ export async function sendOrderAlert(order: {
     <div style="background: #f8fafc; padding: 14px 32px; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0;">
       © ${new Date().getFullYear()} ${storeName}. All rights reserved.
     </div>
-  </div>`;
+  </div>` : renderOrderConfirmationEmail(order).html;
 
   try {
     // 1. Send Alert to Operations / Orders Mailbox
     await transport.sendMail({
-      from: `"${storeName} Orders" <${cfg.user}>`,
+      from: isPl ? `"${storeName} Orders" <${cfg.user}>` : `"Server Embassy Orders" <${seOrdersEmail()}>`,
       to: adminRecipients,
       replyTo: `"${customerName}" <${order.email}>`,
       subject: `📦 [New Order #${order.orderNumber}] ${formatCurrency(order.total)} from ${customerName}`,
@@ -415,10 +429,10 @@ export async function sendOrderAlert(order: {
 
     // 2. Send Receipt to Customer
     await transport.sendMail({
-      from: `"${storeName}" <${cfg.user}>`,
+      from: isPl ? `"${storeName}" <${cfg.user}>` : `"Server Embassy" <${seOrdersEmail()}>`,
       to: order.email,
       replyTo: replyToCustomer,
-      subject: `Order Confirmation #${order.orderNumber} - ${storeName}`,
+      subject: isPl ? `Order Confirmation #${order.orderNumber} - ${storeName}` : renderOrderConfirmationEmail(order).subject,
       html: customerHtml,
     });
 
@@ -579,11 +593,12 @@ export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promis
   }
   const cfg = getSmtpConfig();
   const storeName = getStoreTitle(input.store, input.type);
+  const isPl = isPowerlineStore(input.store, input.type);
   try {
     await transport.sendMail({
-      from: `"${storeName}" <${cfg.user}>`,
+      from: isPl ? `"${storeName}" <${cfg.user}>` : `"Server Embassy" <${seOrdersEmail()}>`,
       to: input.email,
-      replyTo: cfg.notifyEmail,
+      replyTo: isPl ? cfg.notifyEmail : seOrdersEmail(),
       subject: rendered.subject,
       html: rendered.html,
     });
@@ -602,7 +617,7 @@ export function renderOrderStatusEmail(input: OrderStatusEmailInput): { subject:
   const cfg = getSmtpConfig();
   const storeName = getStoreTitle(input.store, input.type);
   const site = storeOrigin(isPowerlineStore(input.store, input.type) ? "powerline" : "serverembassy");
-  const replyTo = cfg.notifyEmail;
+  const replyTo = isPowerlineStore(input.store, input.type) ? cfg.notifyEmail : seOrdersEmail();
   const style = STATUS_EMAIL_STYLE[input.status] ?? { accent: "#142238", kicker: input.statusLabel };
   const name = escapeHtml(input.customerName?.trim() || "there");
   const s = input.shipment;
@@ -682,3 +697,117 @@ export async function sendEmail(opts: { to: string; subject: string; html: strin
 }
 
 export { escapeHtml };
+
+type ConfirmationOrder = Parameters<typeof sendOrderAlert>[0];
+
+/**
+ * Server Embassy order confirmation for the customer, in the same letterhead as
+ * the order status emails: navy header, accent bar, items, totals (with tax),
+ * shipping address, payment and a View Order button.
+ */
+export function renderOrderConfirmationEmail(order: ConfirmationOrder): { subject: string; html: string } {
+  const site = storeOrigin("serverembassy");
+  const ship = order.shippingAddress || {};
+  const first = escapeHtml(String(ship.firstName || "").trim() || "there");
+  const fullName = `${ship.firstName || ""} ${ship.lastName || ""}`.trim();
+  const method = String(order.paymentMethod || "").toLowerCase();
+  const paid = order.paymentStatus === "paid";
+  const accent = "#2563eb";
+  const placed = (order.placedAt ? new Date(order.placedAt) : new Date()).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "America/New_York",
+  });
+
+  const intro = paid
+    ? "Thank you for your order. We've received your payment, and our warehouse team is now inspecting and packing your hardware. We'll email you the tracking details as soon as it ships."
+    : method === "ach"
+      ? "Thank you for your order. Your ACH payment is processing, which usually takes 1 to 3 business days. We're preparing your order in the meantime and will email you the tracking details as soon as it ships."
+      : method === "wire" || method === "bank"
+        ? "Thank you for your order. It's reserved for you: please complete your wire transfer using the instructions from checkout, quoting your order number. We'll start preparing it as soon as the payment clears."
+        : "Thank you for your order. We've received it and our team will be in touch shortly with the next steps.";
+
+  const itemRows = (order.items || [])
+    .map(
+      (i) => `<tr>
+<td style="padding:12px 0;border-bottom:1px solid #eef1f5;vertical-align:top">
+  <div style="font-size:14px;font-weight:bold;color:#172033;line-height:1.4">${escapeHtml(i.title)}</div>
+  ${i.sku ? `<div style="font-size:12px;color:#64748b;font-family:Menlo,Consolas,monospace;margin-top:3px">SKU: ${escapeHtml(i.sku)}</div>` : ""}
+  ${i.selectedOption ? `<div style="font-size:12px;color:#64748b;margin-top:2px">${escapeHtml(i.selectedOption)}</div>` : ""}
+  <div style="font-size:12px;color:#64748b;margin-top:3px">${i.qty} × ${formatCurrency(i.unitPrice)}</div>
+</td>
+<td align="right" style="padding:12px 0 12px 12px;border-bottom:1px solid #eef1f5;vertical-align:top;font-size:14px;font-weight:bold;color:#172033;white-space:nowrap">${formatCurrency(i.lineTotal)}</td>
+</tr>`,
+    )
+    .join("");
+
+  const row = (label: string, value: string, extra = "") =>
+    `<tr><td style="padding:6px 0;color:#64748b;font-size:14px">${label}</td><td align="right" style="padding:6px 0;font-size:14px;color:#172033;${extra}">${value}</td></tr>`;
+  const shippingLabel = order.shippingMethodName
+    ? `Shipping <span style="color:#94a3b8">(${escapeHtml(order.shippingMethodName)})</span>`
+    : "Shipping";
+  const totals = [
+    row("Subtotal", formatCurrency(order.subtotal)),
+    order.discount ? row("Discount", `−${formatCurrency(order.discount)}`, "color:#15803d") : "",
+    row(shippingLabel, order.shippingCost ? formatCurrency(order.shippingCost) : "FREE", order.shippingCost ? "" : "color:#15803d;font-weight:bold"),
+    row("Tax", formatCurrency(order.tax ?? 0)),
+  ].join("");
+
+  const addressLines = [
+    fullName,
+    ship.company,
+    ship.streetAddress || ship.address,
+    [ship.city, [ship.state, ship.postalCode].filter(Boolean).join(" ")].filter(Boolean).join(", "),
+    ship.country,
+  ]
+    .filter((l) => l && String(l).trim())
+    .map((l) => escapeHtml(String(l)))
+    .join("<br>");
+
+  const paymentLabel = PAYMENT_LABEL[method] || escapeHtml(order.paymentMethod || "—");
+  const paymentState = paid
+    ? `<span style="color:#15803d;font-weight:bold">Paid</span>`
+    : method === "ach"
+      ? `<span style="color:#b45309;font-weight:bold">Processing</span>`
+      : `<span style="color:#b45309;font-weight:bold">Awaiting payment</span>`;
+  const support = seOrdersEmail();
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f1f5f9">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#172033"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+<tr><td align="center" style="background:#142238;color:#ffffff;padding:26px"><strong style="font-size:23px;letter-spacing:2px">SERVER EMBASSY</strong><div style="font-size:11px;color:#cbd5e1;margin-top:8px;letter-spacing:2px">ORDER CONFIRMATION</div></td></tr>
+<tr><td style="height:5px;line-height:5px;font-size:0;background:${accent}">&nbsp;</td></tr>
+<tr><td style="padding:30px">
+<div style="font-size:12px;font-weight:bold;color:${accent};letter-spacing:1.5px">ORDER CONFIRMED</div>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">Thank you for your order</h1>
+<div style="color:#64748b;font-size:14px">Order #${escapeHtml(order.orderNumber)} · placed ${placed}</div>
+<p style="margin:28px 0 0;font-size:15px">Dear ${first},</p>
+<p style="font-size:15px;line-height:1.7;color:#475569">${intro}</p>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:8px;margin:24px 0 0"><tr><td style="padding:6px 18px 14px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+<tr><td style="padding:12px 0 6px;font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;border-bottom:1px solid #e2e8f0">ITEMS</td><td align="right" style="padding:12px 0 6px;font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;border-bottom:1px solid #e2e8f0">AMOUNT</td></tr>
+${itemRows}
+</table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px">${totals}
+<tr><td style="padding:12px 0 4px;border-top:1px solid #e2e8f0;font-size:17px;font-weight:bold;color:#172033">Total</td><td align="right" style="padding:12px 0 4px;border-top:1px solid #e2e8f0;font-size:20px;font-weight:bold;color:${accent}">${formatCurrency(order.total)}</td></tr>
+</table>
+</td></tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0 24px"><tr>
+<td valign="top" width="50%" style="padding-right:8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px"><tr><td style="padding:16px">
+<div style="font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;margin-bottom:8px">SHIPPING TO</div>
+<div style="font-size:14px;line-height:1.6;color:#172033">${addressLines || "—"}</div>
+</td></tr></table></td>
+<td valign="top" width="50%" style="padding-left:8px"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px"><tr><td style="padding:16px">
+<div style="font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;margin-bottom:8px">PAYMENT</div>
+<div style="font-size:14px;line-height:1.6;color:#172033">${paymentLabel}<br>${paymentState}</div>
+</td></tr></table></td>
+</tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${site}/account" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">View Order</a></td></tr></table>
+<p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Questions about your order? Reply to this email or write to <a href="mailto:${support}" style="color:#142238">${support}</a>. You can also call us at +1 (727) 214-2001.</p>
+</td></tr>
+<tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">Server Embassy LLC · 7901 4th St. N Ste 300, St. Petersburg, FL 33702 · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} Server Embassy. This is an automated order notification.</td></tr>
+</table></td></tr></table></body></html>`;
+
+  return { subject: `Order Confirmation #${order.orderNumber} · Server Embassy`, html };
+}
