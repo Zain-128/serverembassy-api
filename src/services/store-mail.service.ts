@@ -412,6 +412,7 @@ export type EventSettings = EventDef["defaults"] & {
   description: string;
   placeholders: string[];
   cc: string[];
+  bcc: string[];
 };
 
 export async function getEventSettings(): Promise<EventSettings[]> {
@@ -429,6 +430,7 @@ export async function getEventSettings(): Promise<EventSettings[]> {
       fromEmail: s?.fromEmail || def.defaults.fromEmail,
       to: s?.to?.length ? s.to : def.defaults.to,
       cc: s?.cc ?? [],
+      bcc: s?.bcc ?? [],
       replyTo: s?.replyTo ?? def.defaults.replyTo,
       subject: s?.subject || def.defaults.subject,
       heading: s?.heading ?? def.defaults.heading,
@@ -442,7 +444,7 @@ async function settingsFor(key: MailEventKey) {
   return (await getEventSettings()).find((e) => e.key === key)!;
 }
 
-export type EventInput = Partial<Pick<EventSettings, "enabled" | "fromEmail" | "to" | "cc" | "replyTo" | "subject" | "heading" | "body" | "button">>;
+export type EventInput = Partial<Pick<EventSettings, "enabled" | "fromEmail" | "to" | "cc" | "bcc" | "replyTo" | "subject" | "heading" | "body" | "button">>;
 
 const cleanList = (list?: string[]) =>
   [...new Set((list ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean))].filter((e) => {
@@ -466,6 +468,7 @@ export async function saveEventSettings(key: string, input: EventInput) {
     set.to = to;
   }
   if (input.cc != null) set.cc = cleanList(input.cc);
+  if (input.bcc != null) set.bcc = cleanList(input.bcc);
   if (input.replyTo != null) {
     const r = input.replyTo.trim().toLowerCase();
     if (r && !EMAIL_RX.test(r)) throw new AppError(400, "Reply-to must be an email address");
@@ -521,6 +524,7 @@ async function deliver(s: EventSettings, msg: { to: string | string[]; subject: 
       from: sender.from,
       to: msg.to,
       ...(s.cc.length ? { cc: s.cc } : {}),
+      ...(s.bcc.length ? { bcc: s.bcc } : {}),
       replyTo: msg.replyTo || s.replyTo || undefined,
       subject: msg.subject,
       html: msg.html,
@@ -792,7 +796,8 @@ export async function sendTest(key: string, to: string) {
   const def = EVENT_BY_KEY.get(key as MailEventKey);
   if (!def) throw new AppError(404, "Unknown email");
   const s = await settingsFor(def.key);
-  const forced = { ...s, enabled: true, to: [to] } as EventSettings;
+  // A test goes only to `to`, never to the cc / bcc list.
+  const forced = { ...s, enabled: true, to: [to], cc: [], bcc: [] } as EventSettings;
   const sample = {
     name: "Alex Carter",
     email: to,
