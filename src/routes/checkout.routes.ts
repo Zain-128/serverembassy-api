@@ -248,6 +248,7 @@ router.post(
       message: z.string().optional(),
       store: z.string().optional(),
       type: z.string().optional(),
+      kind: z.enum(["rfq", "rma", "b2b"]).optional(),
     }),
   ),
   async (req, res, next) => {

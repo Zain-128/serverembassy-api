@@ -24,6 +24,7 @@ import * as stripeService from "../services/stripe.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as documentService from "../services/document.service.js";
+import * as storeMail from "../services/store-mail.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
@@ -609,8 +610,9 @@ router.get("/quotes", async (req, res, next) => {
     const store = (req.query.type as string) || (req.query.store as string) || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || undefined;
     const page = req.query.page ? Number(req.query.page) : undefined;
     const limit = req.query.limit ? Number(req.query.limit) : undefined;
-    if (page != null || limit != null) {
-      res.json(await orderService.listQuotesPaginated({ page, limit, store, type: store }));
+    const kind = typeof req.query.kind === "string" ? req.query.kind : undefined;
+    if (page != null || limit != null || kind) {
+      res.json(await orderService.listQuotesPaginated({ page, limit, store, type: store, kind }));
     } else {
       res.json(await orderService.listQuotes({ ...(store ? { store, type: store } : {}) }));
     }
@@ -1237,6 +1239,111 @@ router.post(
 router.post("/documents/:id/mark-unpaid", requireStaff(["super_admin", "admin", "finance"]), async (req, res, next) => {
   try {
     res.json(await documentService.markUnpaid(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ── Email settings (Server Embassy) ─────────────────────────────────────────
+
+const mailAdmins = requireStaff(["super_admin", "admin"]);
+
+router.get("/mail/accounts", mailAdmins, async (_req, res, next) => {
+  try {
+    res.json(await storeMail.listAccounts());
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put(
+  "/mail/accounts",
+  mailAdmins,
+  validateBody(
+    z.object({
+      email: z.string().email().max(200),
+      fromName: z.string().max(120).optional(),
+      username: z.string().max(200).optional(),
+      password: z.string().max(300).nullable().optional(),
+      host: z.string().max(200).optional(),
+      port: z.coerce.number().int().min(1).max(65535).optional(),
+      secure: z.boolean().optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await storeMail.saveAccount(req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.delete("/mail/accounts/:email", mailAdmins, async (req, res, next) => {
+  try {
+    res.json(await storeMail.deleteAccount(String(req.params.email)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/mail/accounts/test",
+  mailAdmins,
+  validateBody(z.object({ email: z.string().email(), to: z.string().email().optional().or(z.literal("")) })),
+  async (req, res, next) => {
+    try {
+      res.json(await storeMail.testAccount(req.body.email, req.body.to || undefined));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.get("/mail/events", mailAdmins, async (_req, res, next) => {
+  try {
+    res.json(await storeMail.getEventSettings());
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put(
+  "/mail/events/:key",
+  mailAdmins,
+  validateBody(
+    z.object({
+      enabled: z.boolean().optional(),
+      fromEmail: z.string().max(200).optional(),
+      to: z.array(z.string().max(200)).max(20).optional(),
+      cc: z.array(z.string().max(200)).max(20).optional(),
+      replyTo: z.string().max(200).optional(),
+      subject: z.string().max(300).optional(),
+      heading: z.string().max(300).optional(),
+      body: z.string().max(5000).optional(),
+      button: z.string().max(80).optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await storeMail.saveEventSettings(String(req.params.key), req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.post("/mail/events/:key/reset", mailAdmins, async (req, res, next) => {
+  try {
+    res.json(await storeMail.resetEventText(String(req.params.key)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/mail/events/:key/test", mailAdmins, validateBody(z.object({ to: z.string().email() })), async (req, res, next) => {
+  try {
+    res.json(await storeMail.sendTest(String(req.params.key), req.body.to));
   } catch (e) {
     next(e);
   }

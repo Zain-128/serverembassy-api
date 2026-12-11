@@ -49,6 +49,18 @@ function getStoreTitle(store?: string, type?: string): string {
   return "Power Line Devices";
 }
 
+/** Admin-edited wording for an email (already filled in); missing parts keep the built-in text. */
+export type MailText = { subject?: string; heading?: string; body?: string; button?: string };
+
+/** Plain text from the admin to HTML: escaped, blank lines become paragraphs, single newlines <br>. */
+export function textToHtml(text: string, pStyle = "font-size:15px;line-height:1.7;color:#475569"): string {
+  return text
+    .trim()
+    .split(/\n\s*\n/)
+    .map((para) => `<p style="${pStyle}">${escapeHtml(para.trim()).replace(/\n/g, "<br>")}</p>`)
+    .join("");
+}
+
 /** Server Embassy RFQ emails come from this mailbox; customers are pointed to the sales mailbox. */
 function seRfqEmail(): string {
   return (process.env.SERVEREMBASSY_RFQ_EMAIL || "rfq@serverembassy.com").trim();
@@ -95,7 +107,12 @@ export async function sendQuoteAlert(quote: {
   store?: string;
   type?: string;
   createdAt?: Date;
+  kind?: string;
 }) {
+  // Server Embassy: sender, recipients and wording come from the admin email settings.
+  if (!isPowerlineStore(quote.store, quote.type)) {
+    return (await import("./store-mail.service.js")).sendQuoteEmails(quote);
+  }
   const cfg = getSmtpConfig();
   const transport = getTransporter();
   if (!transport) {
@@ -371,6 +388,11 @@ export async function sendOrderAlert(order: {
     </div>
   </div>`;
 
+  // Server Embassy: sender, recipients and wording come from the admin email settings.
+  if (!isPl) {
+    return (await import("./store-mail.service.js")).sendOrderEmails(order, adminHtml);
+  }
+
   const customerHtml = isPl ? `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
     <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
@@ -476,6 +498,9 @@ export async function sendContactAlert(contact: {
   store?: string;
   type?: string;
 }) {
+  if (!isPowerlineStore(contact.store, contact.type)) {
+    return (await import("./store-mail.service.js")).sendContactEmails(contact);
+  }
   const cfg = getSmtpConfig();
   const transport = getTransporter();
   if (!transport) return false;
@@ -572,6 +597,11 @@ const STATUS_EMAIL_COPY: Record<string, { subject: string; heading: string; body
   },
 };
 
+/** The built-in text of a status email (what {{statusMessage}} stands for in the admin settings). */
+export function statusMessageFor(status: string): string {
+  return (STATUS_EMAIL_COPY[status]?.body ?? "").replace(/&#39;/g, "'");
+}
+
 /** Accent colour, kicker and the status-specific summary line for each status email. */
 const STATUS_EMAIL_STYLE: Record<string, { accent: string; kicker: string; row?: [string, string] }> = {
   payment_pending: { accent: "#b45309", kicker: "Payment pending", row: ["Payment status", "Pending"] },
@@ -603,6 +633,9 @@ export type OrderStatusEmailInput = {
 
 /** Customer email for an order status change, with tracking details when there's a shipment. */
 export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promise<boolean> {
+  if (!isPowerlineStore(input.store, input.type)) {
+    return (await import("./store-mail.service.js")).sendOrderStatus(input);
+  }
   const transport = getTransporter();
   const rendered = renderOrderStatusEmail(input);
   if (!rendered || !transport) {
@@ -629,7 +662,7 @@ export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promis
 }
 
 /** Subject and HTML of an order status email, or null for a status that sends none. */
-export function renderOrderStatusEmail(input: OrderStatusEmailInput): { subject: string; html: string } | null {
+export function renderOrderStatusEmail(input: OrderStatusEmailInput, text: MailText = {}): { subject: string; html: string } | null {
   const copy = STATUS_EMAIL_COPY[input.status];
   if (!copy) return null;
   const cfg = getSmtpConfig();
@@ -676,19 +709,19 @@ export function renderOrderStatusEmail(input: OrderStatusEmailInput): { subject:
 <tr><td style="height:5px;line-height:5px;font-size:0;background:${style.accent}">&nbsp;</td></tr>
 <tr><td style="padding:30px">
 <div style="font-size:12px;font-weight:bold;color:${style.accent};letter-spacing:1.5px;text-transform:uppercase">${escapeHtml(style.kicker)}</div>
-<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${copy.heading}</h1>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${text.heading ? escapeHtml(text.heading) : copy.heading}</h1>
 <div style="color:#64748b;font-size:14px">Order #${orderNo}</div>
 <p style="margin:28px 0 0;font-size:15px">Dear ${name},</p>
-<p style="font-size:15px;line-height:1.7;color:#475569">${copy.body}</p>
+${text.body ? textToHtml(text.body) : `<p style="font-size:15px;line-height:1.7;color:#475569">${copy.body}</p>`}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:24px 0"><tr><td style="padding:18px"><strong style="font-size:15px">Order summary</strong><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;margin-top:12px">${rowsHtml}</table></td></tr></table>
 ${noteHtml}
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${escapeHtml(cta.href)}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${cta.label}</a></td></tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${escapeHtml(cta.href)}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${text.button && cta.label === "View Order" ? escapeHtml(text.button) : cta.label}</a></td></tr></table>
 <p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Need assistance? Reply to this email or contact <a href="mailto:${escapeHtml(replyTo)}" style="color:#142238">our support team</a>.</p>
 </td></tr>
 <tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">${escapeHtml(storeName)} · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} ${escapeHtml(storeName)}. This is an automated order notification.</td></tr>
 </table></td></tr></table></body></html>`;
 
-  return { subject: `${copy.subject} · Order #${input.orderNumber}`, html };
+  return { subject: text.subject || `${copy.subject} · Order #${input.orderNumber}`, html };
 }
 
 /** Send one email with the store's SMTP settings. False when SMTP is not configured or sending fails. */
@@ -714,7 +747,7 @@ export async function sendEmail(opts: { to: string; subject: string; html: strin
   }
 }
 
-export { escapeHtml };
+export { escapeHtml, formatCurrency, getTransporter as getMainTransporter, getSmtpConfig };
 
 type ConfirmationOrder = Parameters<typeof sendOrderAlert>[0];
 
@@ -723,7 +756,7 @@ type ConfirmationOrder = Parameters<typeof sendOrderAlert>[0];
  * the order status emails: navy header, accent bar, items, totals (with tax),
  * shipping address, payment and a View Order button.
  */
-export function renderOrderConfirmationEmail(order: ConfirmationOrder): { subject: string; html: string } {
+export function renderOrderConfirmationEmail(order: ConfirmationOrder, text: MailText = {}): { subject: string; html: string } {
   const site = storeOrigin("serverembassy");
   const ship = order.shippingAddress || {};
   const first = escapeHtml(String(ship.firstName || "").trim() || "there");
@@ -798,10 +831,10 @@ export function renderOrderConfirmationEmail(order: ConfirmationOrder): { subjec
 <tr><td style="height:5px;line-height:5px;font-size:0;background:${accent}">&nbsp;</td></tr>
 <tr><td style="padding:30px">
 <div style="font-size:12px;font-weight:bold;color:${accent};letter-spacing:1.5px">ORDER CONFIRMED</div>
-<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">Thank you for your order</h1>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${escapeHtml(text.heading || "Thank you for your order")}</h1>
 <div style="color:#64748b;font-size:14px">Order #${escapeHtml(order.orderNumber)} · placed ${placed}</div>
 <p style="margin:28px 0 0;font-size:15px">Dear ${first},</p>
-<p style="font-size:15px;line-height:1.7;color:#475569">${intro}</p>
+${text.body ? textToHtml(text.body) : `<p style="font-size:15px;line-height:1.7;color:#475569">${intro}</p>`}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:8px;margin:24px 0 0"><tr><td style="padding:6px 18px 14px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
 <tr><td style="padding:12px 0 6px;font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;border-bottom:1px solid #e2e8f0">ITEMS</td><td align="right" style="padding:12px 0 6px;font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;border-bottom:1px solid #e2e8f0">AMOUNT</td></tr>
@@ -821,19 +854,19 @@ ${itemRows}
 <div style="font-size:14px;line-height:1.6;color:#172033">${paymentLabel}<br>${paymentState}</div>
 </td></tr></table></td>
 </tr></table>
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${site}/account" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">View Order</a></td></tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${site}/account" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${escapeHtml(text.button || "View Order")}</a></td></tr></table>
 <p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Questions about your order? Reply to this email or write to <a href="mailto:${support}" style="color:#142238">${support}</a>. You can also call us at +1 (727) 214-2001.</p>
 </td></tr>
 <tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">Server Embassy LLC · 7901 4th St. N Ste 300, St. Petersburg, FL 33702 · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} Server Embassy. This is an automated order notification.</td></tr>
 </table></td></tr></table></body></html>`;
 
-  return { subject: `Order Confirmation #${order.orderNumber} · Server Embassy`, html };
+  return { subject: text.subject || `Order Confirmation #${order.orderNumber} · Server Embassy`, html };
 }
 
-type QuotedProduct = { title: string; sku: string; url: string; image: string; price: number; condition: string; stock: number };
+export type QuotedProduct = { title: string; sku: string; url: string; image: string; price: number; condition: string; stock: number };
 
 /** The catalog product an RFQ's part number refers to (by SKU or MPN), if any. */
-async function findQuotedProduct(partNumber?: string): Promise<QuotedProduct | null> {
+export async function findQuotedProduct(partNumber?: string): Promise<QuotedProduct | null> {
   const pn = String(partNumber || "").trim();
   if (!pn || pn.length > 80 || /^(PO#|CFG-|B2B )/i.test(pn)) return null;
   try {
@@ -867,7 +900,7 @@ type RfqForEmail = Parameters<typeof sendQuoteAlert>[0];
  * about (photo, title, SKU, condition, link), their request, what happens next,
  * and the sales desk (sales@serverembassy.com) to reach.
  */
-export function renderRfqReceivedEmail(quote: RfqForEmail, product: QuotedProduct | null): { subject: string; html: string } {
+export function renderRfqReceivedEmail(quote: RfqForEmail, product: QuotedProduct | null, text: MailText = {}): { subject: string; html: string } {
   const site = storeOrigin("serverembassy");
   const sales = seSalesEmail();
   const accent = "#2563eb";
@@ -904,21 +937,21 @@ ${product.image ? `<td width="110" valign="top" style="padding:16px 0 16px 16px"
 <tr><td style="height:5px;line-height:5px;font-size:0;background:${accent}">&nbsp;</td></tr>
 <tr><td style="padding:30px">
 <div style="font-size:12px;font-weight:bold;color:${accent};letter-spacing:1.5px">RFQ RECEIVED</div>
-<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">We're preparing your quote</h1>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${escapeHtml(text.heading || "We're preparing your quote")}</h1>
 <div style="color:#64748b;font-size:14px">${pn ? `For ${escapeHtml(pn)} · ` : ""}Qty ${quote.quantity ?? 1}</div>
 <p style="margin:28px 0 0;font-size:15px">Dear ${first},</p>
-<p style="font-size:15px;line-height:1.7;color:#475569">Thank you for your request for quotation. Our sales desk is checking current stock and volume pricing and will send you an official quote, usually within 1 business day.</p>
+${textToHtml(text.body || "Thank you for your request for quotation. Our sales desk is checking current stock and volume pricing and will send you an official quote, usually within 1 business day.")}
 ${productCard}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:16px 0 0"><tr><td style="padding:12px 18px">
 <div style="font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;padding:4px 0 2px">YOUR REQUEST</div>
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">${rows}</table>
 </td></tr></table>
 ${message}
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:24px"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${product ? product.url : `${site}/shop`}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${product ? "View Product" : "Browse the Catalog"}</a></td></tr></table>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:24px"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${product ? product.url : `${site}/shop`}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${product ? escapeHtml(text.button || "View Product") : "Browse the Catalog"}</a></td></tr></table>
 <p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Need it sooner, or want to add more parts? Reply to this email or contact our sales team at <a href="mailto:${sales}" style="color:#142238;font-weight:bold">${sales}</a> · +1 (727) 214-2001.</p>
 </td></tr>
 <tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">Server Embassy LLC · 7901 4th St. N Ste 300, St. Petersburg, FL 33702 · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} Server Embassy.</td></tr>
 </table></td></tr></table></body></html>`;
 
-  return { subject: `We've received your quote request${pn ? ` for ${pn}` : ""} · Server Embassy`, html };
+  return { subject: text.subject || `We've received your quote request${pn ? ` for ${pn}` : ""} · Server Embassy`, html };
 }
