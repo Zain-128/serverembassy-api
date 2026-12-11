@@ -35,7 +35,8 @@ export const EXPORT_COLUMNS = [
   "availability",
   "google_product_category",
   "custom_label_0",
-  "gmc",
+  // Listed in the Google Merchant feed (the product's gmc flag).
+  "google_feed",
 ] as const;
 
 /**
@@ -212,7 +213,7 @@ export async function exportProductsCsv(
       availability: inStock ? "in stock" : "out of stock",
       google_product_category: p.googleProductCategory,
       custom_label_0: p.customLabel0,
-      gmc: p.gmc ? "yes" : "no",
+      google_feed: p.gmc ? "yes" : "no",
     };
     if (layout === "google") {
       row.description = String(p.detailDescription || "").trim() || p.description || p.title;
