@@ -186,7 +186,7 @@ export async function exportProductsCsv(
     const inStock = p.status === "published" && Number(p.stock) > 0;
     const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty };
     const row: Record<Column, unknown> = {
-      id: String(p._id),
+      id: p.productNo ?? String(p._id),
       sku: p.sku,
       title: p.title,
       description: p.description,

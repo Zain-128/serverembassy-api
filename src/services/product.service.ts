@@ -101,6 +101,7 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
         { title: { $regex: escaped, $options: "i" } },
         { sku: { $regex: escaped, $options: "i" } },
         { description: { $regex: escaped, $options: "i" } },
+        ...(/^\d{1,6}$/.test(query.q.trim()) ? [{ productNo: Number(query.q.trim()) }] : []),
       ],
     });
   }

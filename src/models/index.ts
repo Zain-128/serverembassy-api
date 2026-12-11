@@ -118,6 +118,8 @@ const productImageSchema = new Schema(
 const productSchema = new Schema(
   {
     sku: { type: String, required: true, unique: true, index: true },
+    /** Short numeric product ID (1, 2, 3 …), the "id" column of exports and the Google feed. */
+    productNo: { type: Number, default: null },
     slug: { type: String, required: true, unique: true, index: true },
     title: { type: String, required: true, index: true },
     brandId: { type: Schema.Types.ObjectId, ref: "Brand", required: true, index: true },
@@ -170,6 +172,17 @@ const productSchema = new Schema(
 
 productSchema.index({ title: "text", sku: "text", description: "text" });
 productSchema.index({ status: 1, featured: 1, createdAt: -1 });
+productSchema.index({ productNo: 1 }, { unique: true, partialFilterExpression: { productNo: { $type: "number" } } });
+/** Every new product gets the next short number (counter "productNo"). */
+productSchema.pre("save", async function () {
+  if (!this.isNew || typeof this.productNo === "number") return;
+  const counter = await model("Counter").findOneAndUpdate(
+    { _id: "productNo" },
+    { $inc: { seq: 1 } },
+    { new: true, upsert: true },
+  );
+  this.productNo = (counter as unknown as { seq: number }).seq;
+});
 // Case-insensitive MPN lookups (bulk import, duplicate checks).
 productSchema.index({ mpn: 1 }, { name: "mpn_ci", collation: { locale: "en", strength: 2 } });
 
