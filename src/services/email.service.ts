@@ -1,5 +1,6 @@
 import nodemailer, { type Transporter } from "nodemailer";
-import { storeOrigin } from "../lib/product-seo.js";
+import { productUrl, storeOrigin } from "../lib/product-seo.js";
+import { Product } from "../models/index.js";
 
 function getSmtpConfig() {
   // Mail settings come only from the environment: with no SMTP_USER/SMTP_PASS, emails are skipped.
@@ -46,6 +47,14 @@ function getStoreTitle(store?: string, type?: string): string {
   if (s.includes("server") || s.includes("embassy")) return "Server Embassy";
   if (s.includes("lucky") || s.includes("scoop")) return "Lucky Girl Scoop";
   return "Power Line Devices";
+}
+
+/** Server Embassy RFQ emails come from this mailbox; customers are pointed to the sales mailbox. */
+function seRfqEmail(): string {
+  return (process.env.SERVEREMBASSY_RFQ_EMAIL || "rfq@serverembassy.com").trim();
+}
+function seSalesEmail(): string {
+  return (process.env.SERVEREMBASSY_SALES_EMAIL || "sales@serverembassy.com").trim();
 }
 
 /** Server Embassy order emails (confirmation, status updates, new-order alerts) come from this mailbox. */
@@ -106,8 +115,9 @@ export async function sendQuoteAlert(quote: {
   const plRfqEmail = process.env.POWERLINE_RFQ_EMAIL || "RFQ@powerlinedevices.com";
   const adminRecipients = isPl
     ? Array.from(new Set([plRfqEmail, cfg.notifyEmail].filter(Boolean)))
-    : cfg.notifyEmail;
-  const replyToCustomer = isPl ? plRfqEmail : cfg.notifyEmail;
+    : Array.from(new Set([seRfqEmail(), cfg.notifyEmail].filter(Boolean)));
+  const replyToCustomer = isPl ? plRfqEmail : seSalesEmail();
+  const product = isPl ? null : await findQuotedProduct(quote.partNumber);
 
   const adminHtml = `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
@@ -134,7 +144,15 @@ export async function sendQuoteAlert(quote: {
         <tr style="border-bottom: 1px solid #f1f5f9;">
           <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Part / SKU:</td>
           <td style="padding: 10px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${quote.partNumber || "General Hardware Inquiry"}</td>
-        </tr>
+        </tr>${
+          product
+            ? `
+        <tr style="border-bottom: 1px solid #f1f5f9;">
+          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Product:</td>
+          <td style="padding: 10px 0; color: #0f172a;"><a href="${product.url}" style="color: #0284c7; text-decoration: none;">${escapeHtml(product.title)}</a><br><span style="color:#64748b;font-size:12px">${product.price > 0 ? `List ${formatCurrency(product.price)} · ` : ""}${product.stock > 0 ? `${product.stock} in stock` : "Out of stock"}</span></td>
+        </tr>`
+            : ""
+        }
         <tr style="border-bottom: 1px solid #f1f5f9;">
           <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Requested Quantity:</td>
           <td style="padding: 10px 0; color: #0f172a; font-weight: 700;">${quote.quantity ?? "N/A"}</td>
@@ -160,7 +178,7 @@ export async function sendQuoteAlert(quote: {
     </div>
   </div>`;
 
-  const customerHtml = `
+  const customerHtml = !isPl ? renderRfqReceivedEmail(quote, product).html : `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
     <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
       <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Quote Request Received</h2>
@@ -194,7 +212,7 @@ export async function sendQuoteAlert(quote: {
   try {
     // 1. Send Alert to Admin / RFQ Mailbox
     await transport.sendMail({
-      from: `"${storeName} RFQ" <${cfg.user}>`,
+      from: isPl ? `"${storeName} RFQ" <${cfg.user}>` : `"Server Embassy RFQ" <${seRfqEmail()}>`,
       to: adminRecipients,
       replyTo: `"${quote.name}" <${quote.email}>`,
       subject: `🚨 [New Quote / RFQ] ${quote.partNumber ? `${quote.partNumber} (Qty: ${quote.quantity ?? 1})` : "Hardware RFQ"} - ${quote.name}`,
@@ -203,10 +221,10 @@ export async function sendQuoteAlert(quote: {
 
     // 2. Send Acknowledgment to Customer
     await transport.sendMail({
-      from: `"${storeName} Procurement" <${cfg.user}>`,
+      from: isPl ? `"${storeName} Procurement" <${cfg.user}>` : `"Server Embassy RFQ" <${seRfqEmail()}>`,
       to: quote.email,
       replyTo: replyToCustomer,
-      subject: `We've received your quote request - ${storeName}`,
+      subject: isPl ? `We've received your quote request - ${storeName}` : renderRfqReceivedEmail(quote, product).subject,
       html: customerHtml,
     });
 
@@ -810,4 +828,97 @@ ${itemRows}
 </table></td></tr></table></body></html>`;
 
   return { subject: `Order Confirmation #${order.orderNumber} · Server Embassy`, html };
+}
+
+type QuotedProduct = { title: string; sku: string; url: string; image: string; price: number; condition: string; stock: number };
+
+/** The catalog product an RFQ's part number refers to (by SKU or MPN), if any. */
+async function findQuotedProduct(partNumber?: string): Promise<QuotedProduct | null> {
+  const pn = String(partNumber || "").trim();
+  if (!pn || pn.length > 80 || /^(PO#|CFG-|B2B )/i.test(pn)) return null;
+  try {
+    const rx = new RegExp(`^${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
+    const p = await Product.findOne({ $or: [{ sku: rx }, { mpn: rx }], status: "published" })
+      .select("title sku slug images price condition stock")
+      .lean();
+    if (!p) return null;
+    const imgs = (p.images ?? []) as Array<{ url?: string; isPrimary?: boolean }>;
+    const image = (imgs.find((i) => i.isPrimary) ?? imgs[0])?.url ?? "";
+    const condition: Record<string, string> = { new: "New", certified_refurbished: "Refurbished", used: "Used" };
+    return {
+      title: p.title,
+      sku: p.sku,
+      url: productUrl(p.slug, "serverembassy"),
+      image: /^https:\/\//.test(image) ? image : "",
+      price: Number(p.price) || 0,
+      condition: condition[String(p.condition)] ?? "",
+      stock: Number(p.stock) || 0,
+    };
+  } catch (err) {
+    console.error("RFQ product lookup failed:", err);
+    return null;
+  }
+}
+
+type RfqForEmail = Parameters<typeof sendQuoteAlert>[0];
+
+/**
+ * Server Embassy RFQ acknowledgement for the customer: the product they asked
+ * about (photo, title, SKU, condition, link), their request, what happens next,
+ * and the sales desk (sales@serverembassy.com) to reach.
+ */
+export function renderRfqReceivedEmail(quote: RfqForEmail, product: QuotedProduct | null): { subject: string; html: string } {
+  const site = storeOrigin("serverembassy");
+  const sales = seSalesEmail();
+  const accent = "#2563eb";
+  const first = escapeHtml(String(quote.name || "").trim().split(/\s+/)[0] || "there");
+  const pn = String(quote.partNumber || "").trim();
+  const row = (label: string, value: string) =>
+    `<tr><td style="padding:7px 0;color:#64748b;font-size:14px;vertical-align:top;width:42%">${label}</td><td align="right" style="padding:7px 0;font-size:14px;color:#172033;font-weight:bold">${value}</td></tr>`;
+  const rows = [
+    pn ? row("Part number", `<span style="font-family:Menlo,Consolas,monospace">${escapeHtml(pn)}</span>`) : "",
+    row("Quantity", String(quote.quantity ?? 1)),
+    quote.targetPrice ? row("Target price", formatCurrency(quote.targetPrice)) : "",
+    quote.company ? row("Company", escapeHtml(quote.company)) : "",
+  ].join("");
+
+  const productCard = product
+    ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border:1px solid #e2e8f0;border-radius:8px;margin:24px 0 0"><tr>
+${product.image ? `<td width="110" valign="top" style="padding:16px 0 16px 16px"><a href="${product.url}"><img src="${escapeHtml(product.image)}" width="96" height="96" alt="" style="display:block;width:96px;height:96px;object-fit:contain;border:1px solid #eef1f5;border-radius:8px;background:#ffffff"></a></td>` : ""}
+<td valign="top" style="padding:16px">
+<div style="font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px">PRODUCT</div>
+<a href="${product.url}" style="display:block;margin-top:6px;font-size:15px;font-weight:bold;line-height:1.4;color:#172033;text-decoration:none">${escapeHtml(product.title)}</a>
+<div style="margin-top:6px;font-size:12px;color:#64748b;font-family:Menlo,Consolas,monospace">SKU: ${escapeHtml(product.sku)}</div>
+<div style="margin-top:4px;font-size:13px;color:#475569">${[product.condition, product.stock > 0 ? "In stock" : "Available on order"].filter(Boolean).join(" · ")}</div>
+</td></tr></table>`
+    : "";
+
+  const message = quote.message?.trim() && !/^Bulk Quote Request for /.test(quote.message.trim())
+    ? `<p style="font-size:14px;color:#334155;line-height:1.6;margin:16px 0 0;padding:12px 14px;border-left:3px solid ${accent};background:#f8fafc">${escapeHtml(quote.message.trim()).replace(/\n/g, "<br>")}</p>`
+    : "";
+
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f1f5f9">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#172033"><tr><td align="center" style="padding:24px 10px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
+<tr><td align="center" style="background:#142238;color:#ffffff;padding:26px"><strong style="font-size:23px;letter-spacing:2px">SERVER EMBASSY</strong><div style="font-size:11px;color:#cbd5e1;margin-top:8px;letter-spacing:2px">QUOTE REQUEST</div></td></tr>
+<tr><td style="height:5px;line-height:5px;font-size:0;background:${accent}">&nbsp;</td></tr>
+<tr><td style="padding:30px">
+<div style="font-size:12px;font-weight:bold;color:${accent};letter-spacing:1.5px">RFQ RECEIVED</div>
+<h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">We're preparing your quote</h1>
+<div style="color:#64748b;font-size:14px">${pn ? `For ${escapeHtml(pn)} · ` : ""}Qty ${quote.quantity ?? 1}</div>
+<p style="margin:28px 0 0;font-size:15px">Dear ${first},</p>
+<p style="font-size:15px;line-height:1.7;color:#475569">Thank you for your request for quotation. Our sales desk is checking current stock and volume pricing and will send you an official quote, usually within 1 business day.</p>
+${productCard}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:16px 0 0"><tr><td style="padding:12px 18px">
+<div style="font-size:12px;font-weight:bold;color:#64748b;letter-spacing:1px;padding:4px 0 2px">YOUR REQUEST</div>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">${rows}</table>
+</td></tr></table>
+${message}
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:24px"><tr><td align="center" bgcolor="#142238" style="border-radius:6px"><a href="${product ? product.url : `${site}/shop`}" style="display:block;padding:15px;color:#ffffff;text-decoration:none;font-weight:bold">${product ? "View Product" : "Browse the Catalog"}</a></td></tr></table>
+<p style="font-size:13px;color:#64748b;line-height:1.6;margin-top:24px">Need it sooner, or want to add more parts? Reply to this email or contact our sales team at <a href="mailto:${sales}" style="color:#142238;font-weight:bold">${sales}</a> · +1 (727) 214-2001.</p>
+</td></tr>
+<tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">Server Embassy LLC · 7901 4th St. N Ste 300, St. Petersburg, FL 33702 · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} Server Embassy.</td></tr>
+</table></td></tr></table></body></html>`;
+
+  return { subject: `We've received your quote request${pn ? ` for ${pn}` : ""} · Server Embassy`, html };
 }
