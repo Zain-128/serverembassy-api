@@ -289,7 +289,7 @@ async function fieldsFromRow(
   if (gmc) {
     if (["yes", "y", "true", "1"].includes(gmc)) set.gmc = true;
     else if (["no", "n", "false", "0"].includes(gmc)) set.gmc = false;
-    else throw new Error(`gmc "${row.gmc}" should be yes or no`);
+    else throw new Error(`google_feed "${row.gmc}" should be yes or no`);
   }
 
   if (clean(row.brand)) set.brandId = await brands.resolve(clean(row.brand));
