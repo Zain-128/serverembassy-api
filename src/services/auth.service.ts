@@ -2,10 +2,11 @@ import bcrypt from "bcryptjs";
 import { Customer, StaffUser, Invite, Order } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { signToken } from "../lib/jwt.js";
+import { mapStaff } from "./staff.service.js";
 
 export async function loginStaff(email: string, password: string) {
   const user = await StaffUser.findOne({ email: email.toLowerCase() });
-  if (!user || !user.active) {
+  if (!user || user.active === false) {
     throw new AppError(401, "Invalid email or password");
   }
 
@@ -23,24 +24,7 @@ export async function loginStaff(email: string, password: string) {
 
   return {
     token,
-    user: {
-      id: String(user._id),
-      email: user.email,
-      fullName: user.fullName,
-      role: user.role,
-    },
-  };
-}
-
-export async function getStaffProfile(id: string) {
-  const user = await StaffUser.findById(id).select("email fullName role active");
-  if (!user) throw new AppError(404, "User not found");
-  return {
-    id: String(user._id),
-    email: user.email,
-    fullName: user.fullName,
-    role: user.role,
-    active: user.active,
+    user: mapStaff(user),
   };
 }
 

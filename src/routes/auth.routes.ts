@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import * as authService from "../services/auth.service.js";
+import { mapStaff, staffFromToken } from "../services/staff.service.js";
 import { validateBody } from "../middleware/validate.js";
 import { requireAuth, requireCustomer } from "../middleware/auth.js";
 
@@ -21,8 +22,7 @@ router.post(
 
 router.get("/me", requireAuth, async (req, res, next) => {
   try {
-    const user = await authService.getStaffProfile(req.auth!.sub);
-    res.json(user);
+    res.json(mapStaff(await staffFromToken(req.auth!)));
   } catch (e) {
     next(e);
   }

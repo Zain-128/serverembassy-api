@@ -7,6 +7,8 @@ declare global {
   namespace Express {
     interface Request {
       auth?: JwtPayload;
+      /** The account's own permissions already cover this request. */
+      permitted?: boolean;
     }
   }
 }
@@ -41,7 +43,7 @@ export function requireStaff(roles?: StaffRole[]) {
     if (!req.auth || req.auth.type !== "staff") {
       return next(new AppError(403, "Staff access required"));
     }
-    if (roles && !roles.includes(req.auth.role as StaffRole)) {
+    if (roles && !req.permitted && !roles.includes(req.auth.role as StaffRole)) {
       return next(new AppError(403, "Insufficient permissions"));
     }
     next();
