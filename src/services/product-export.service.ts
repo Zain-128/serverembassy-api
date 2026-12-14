@@ -91,6 +91,12 @@ function money(n: unknown) {
   return Number.isFinite(v) ? v.toFixed(2) : "";
 }
 
+/** Export cells carry their unit, as in the store's Google sheet; the import reads the number back out. */
+const withUnit = (value: string, unit: string) => (value ? `${value} ${unit}` : "");
+
+/** Free US shipping, in Google's country:region:service:price form. */
+const DEFAULT_SHIPPING = "US:::0 USD";
+
 type ExportOptions = {
   ids?: string[];
   q?: string;
@@ -195,8 +201,8 @@ export async function exportProductsCsv(
       meta_description: p.metaDescription || defaultMetaDescription(seo),
       // Always this storefront's own page, never the supplier's address the feed came with.
       link: productUrl(p.slug, opts.store),
-      price: money(onSale ? compare : price),
-      sale_price: onSale ? money(price) : "",
+      price: withUnit(money(onSale ? compare : price), "usd"),
+      sale_price: onSale ? withUnit(money(price), "usd") : "",
       brand: brandName.get(String(p.brandId)) ?? "",
       gtin: p.gtin,
       condition: CONDITION_TO_FEED[String(p.condition)] ?? "new",
@@ -207,15 +213,18 @@ export async function exportProductsCsv(
       mpn: p.mpn,
       product_type: categoryPath(p.categoryId),
       quantity: p.stock ?? 0,
-      shipping: p.shipping,
+      // A product's own value counts only in the full form; a bare "0 USD" names no country.
+      shipping: String(p.shipping ?? "").includes(":") ? p.shipping : DEFAULT_SHIPPING,
       tax: p.tax,
-      shipping_weight: p.weightLbs ?? "",
+      shipping_weight: withUnit(String(p.weightLbs ?? ""), "lbs"),
       availability: inStock ? "in stock" : "out of stock",
       google_product_category: p.googleProductCategory,
       custom_label_0: p.customLabel0,
       google_feed: p.gmc ? "yes" : "no",
     };
     if (layout === "google") {
+      row.price = money(onSale ? compare : price);
+      row.sale_price = onSale ? money(price) : "";
       row.description = String(p.detailDescription || "").trim() || p.description || p.title;
       // Google wants the unit with the weight.
       row.shipping_weight = p.weightLbs != null ? `${p.weightLbs} lb` : "";
