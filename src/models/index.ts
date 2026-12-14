@@ -11,6 +11,8 @@ export const STAFF_ROLES = [
   "uploader",
   // Products like "uploader", plus the blog and the SEO page (meta titles of categories and pages).
   "editor",
+  // Opens only what is listed in the account's own `permissions`.
+  "staff",
 ] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 
@@ -53,6 +55,10 @@ const staffUserSchema = new Schema(
     fullName: { type: String, default: "" },
     role: { type: String, enum: STAFF_ROLES, default: "catalog" },
     active: { type: Boolean, default: true },
+    /** Keys from lib/permissions; unset = the role's defaults. Admins need none. */
+    permissions: { type: [String], default: undefined },
+    /** Logins from before this moment stop working. */
+    passwordChangedAt: Date,
   },
   { timestamps: true },
 );

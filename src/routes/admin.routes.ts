@@ -18,6 +18,8 @@ import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
+import * as staffService from "../services/staff.service.js";
+import { PERMISSIONS, allowsRoute, isFullAdmin, permissionsOf } from "../lib/permissions.js";
 import * as uploadService from "../services/upload.service.js";
 import * as productExport from "../services/product-export.service.js";
 import * as productImport from "../services/product-import.service.js";
@@ -31,73 +33,69 @@ import * as reviewService from "../services/review.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
+import type { StaffRole } from "../models/index.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
 const router = Router();
 
 router.use(requireAuth, requireStaff());
 
-/**
- * Limited staff. "uploader" manages products only: upload, list, open, add, edit
- * and delete, reading the categories and brands the product form needs.
- * "editor" gets the same plus the blog, image uploads and the meta titles and
- * descriptions of categories and pages. Every other admin
- * endpoint (orders, customers, settings, coupons, dashboard...) is refused.
- */
-const PRODUCT_ROUTES: Array<[method: string, path: RegExp]> = [
-  ["POST", /^\/products\/import(\/check)?$/],
-  ["POST", /^\/products\/(bulk-delete|bulk-update|export)$/],
-  ["GET", /^\/products$/],
-  ["POST", /^\/products$/],
-  ["GET", /^\/products\/[^/]+$/],
-  ["PATCH", /^\/products\/[^/]+$/],
-  ["DELETE", /^\/products\/[^/]+$/],
-  ["GET", /^\/categories\/all$/],
-  ["GET", /^\/brands$/],
-];
-const BLOG_ROUTES: Array<[method: string, path: RegExp]> = [
-  ["GET", /^\/blog$/],
-  ["POST", /^\/blog$/],
-  ["GET", /^\/blog\/[^/]+$/],
-  ["PATCH", /^\/blog\/[^/]+$/],
-  ["DELETE", /^\/blog\/[^/]+$/],
-  ["POST", /^\/uploads$/],
-];
-/** Meta title and description only; nothing else of a category or page can change here. */
-const SEO_ROUTES: Array<[method: string, path: RegExp]> = [
-  ["GET", /^\/seo\/pages$/],
-  ["PATCH", /^\/seo\/pages$/],
-  ["PATCH", /^\/seo\/categories\/[^/]+$/],
-];
-/**
- * "sales" (sales agents): RFQ / RMA / B2B requests, contact inquiries, B2B
- * clients, and estimates & invoices; products are read-only so they can add
- * catalog items to an estimate. No orders, dashboard, analytics, settings,
- * catalog editing or deletions.
- */
-const SALES_ROUTES: Array<[method: string, path: RegExp]> = [
-  ["GET", /^\/quotes$/],
-  ["PATCH", /^\/quotes\/[^/]+\/status$/],
-  ["GET", /^\/messages$/],
-  ["PATCH", /^\/messages\/[^/]+$/],
-  ["GET", /^\/customers$/],
-  ["PATCH", /^\/customers\/[^/]+\/tax-exempt$/],
-  ["GET", /^\/documents(\/.*)?$/],
-  ["POST", /^\/documents(\/.*)?$/],
-  ["PATCH", /^\/documents\/[^/]+$/],
-  ["GET", /^\/products$/],
-  ["GET", /^\/products\/[^/]+$/],
-];
-const LIMITED_ROLES: Record<string, Array<[string, RegExp]>> = {
-  uploader: PRODUCT_ROUTES,
-  editor: [...PRODUCT_ROUTES, ...BLOG_ROUTES, ...SEO_ROUTES],
-  sales: SALES_ROUTES,
-};
-router.use((req, _res, next) => {
-  const allowed = LIMITED_ROLES[req.auth?.role ?? ""];
-  if (!allowed) return next();
-  const ok = allowed.some(([m, p]) => req.method === m && p.test(req.path));
-  return ok ? next() : next(new AppError(403, "Your account can't open this section"));
+// Staff open only what their permissions list; admins open everything.
+router.use(async (req, _res, next) => {
+  try {
+    const user = await staffService.staffFromToken(req.auth!);
+    req.auth!.role = user.role as StaffRole;
+    if (!isFullAdmin(user.role)) {
+      if (!allowsRoute(permissionsOf(user), req.method, req.path)) {
+        throw new AppError(403, "Your account can't open this section");
+      }
+      req.permitted = true;
+    }
+    next();
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---- Staff accounts (admins only: no permission opens these) ----
+const staffFields = z.object({
+  fullName: z.string().trim().max(120).optional(),
+  password: z.string().min(8, "Password must be at least 8 characters").max(72).optional(),
+  active: z.boolean().optional(),
+  access: z.enum(["admin", "staff"]).optional(),
+  permissions: z.array(z.string().max(60)).max(100).optional(),
+});
+
+router.get("/staff", requireStaff(["super_admin", "admin"]), async (_req, res, next) => {
+  try {
+    res.json({
+      users: await staffService.listStaff(),
+      permissions: PERMISSIONS.map(({ key, group, label, hint, implies }) => ({ key, group, label, hint, implies: implies ?? [] })),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/staff",
+  requireStaff(["super_admin", "admin"]),
+  validateBody(staffFields.omit({ active: true }).required({ password: true, access: true }).extend({ email: z.string().trim().email().max(200) })),
+  async (req, res, next) => {
+    try {
+      res.status(201).json(await staffService.createStaff(req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.patch("/staff/:id", requireStaff(["super_admin", "admin"]), validateBody(staffFields), async (req, res, next) => {
+  try {
+    res.json(await staffService.updateStaff(String(req.params.id), req.body, { id: req.auth!.sub, role: req.auth!.role }));
+  } catch (e) {
+    next(e);
+  }
 });
 
 router.get("/dashboard", async (req, res, next) => {
@@ -930,6 +928,15 @@ router.patch("/seo/pages", seoEditors, validateBody(seoFields.extend({ path: z.s
   }
 });
 
+router.patch("/seo/products/:id", seoEditors, validateBody(seoFields), async (req, res, next) => {
+  try {
+    const { metaTitle, metaDescription } = req.body;
+    res.json(await productService.updateProduct(req.params.id as string, { metaTitle, metaDescription }));
+  } catch (e) {
+    next(e);
+  }
+});
+
 router.patch("/seo/categories/:id", seoEditors, validateBody(seoFields), async (req, res, next) => {
   try {
     res.json(await seoService.updateCategorySeo(req.params.id as string, req.body));
@@ -956,7 +963,7 @@ const blogFields = z.object({
 });
 const blogEditors = requireStaff(["super_admin", "admin", "content", "editor"]);
 
-// Image upload for the blog editor: the raw image file is the request body.
+// Image upload for products and the blog: the raw image file is the request body.
 router.post(
   "/uploads",
   blogEditors,
