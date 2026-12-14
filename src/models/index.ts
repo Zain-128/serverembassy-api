@@ -319,6 +319,8 @@ const orderSchema = new Schema(
       default: [],
     },
     placedAt: { type: Date, default: Date.now, index: true },
+    /** When the buyer was emailed their product review link (once per order). */
+    reviewRequestedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
@@ -597,3 +599,29 @@ mailEventSchema.index({ store: 1, key: 1 }, { unique: true });
 
 export const MailAccount = model("MailAccount", mailAccountSchema);
 export const MailEvent = model("MailEvent", mailEventSchema);
+
+export const REVIEW_STATUSES = ["pending", "approved", "rejected"] as const;
+export type ReviewStatus = (typeof REVIEW_STATUSES)[number];
+
+/** A buyer's review of one product on one completed order (services/review.service). */
+const reviewSchema = new Schema(
+  {
+    store: { type: String, default: "serverembassy" },
+    productId: { type: Schema.Types.ObjectId, ref: "Product", required: true },
+    orderId: { type: Schema.Types.ObjectId, ref: "Order", required: true },
+    orderNumber: { type: String, required: true },
+    email: { type: String, required: true },
+    /** Shown publicly, as the buyer typed it. */
+    name: { type: String, required: true },
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    title: { type: String, default: "" },
+    body: { type: String, required: true },
+    status: { type: String, enum: REVIEW_STATUSES, default: "pending" },
+  },
+  { timestamps: true },
+);
+reviewSchema.index({ orderId: 1, productId: 1 }, { unique: true });
+reviewSchema.index({ store: 1, productId: 1, status: 1, createdAt: -1 });
+reviewSchema.index({ store: 1, status: 1, createdAt: -1 });
+
+export const Review = model("Review", reviewSchema);

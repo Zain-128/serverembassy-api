@@ -33,6 +33,7 @@ export type MailEventKey =
   | "order_confirmation"
   | "order_status"
   | "order_alert"
+  | "review_request"
   | "rfq_ack"
   | "rfq_alert"
   | "rma_ack"
@@ -116,6 +117,24 @@ export const MAIL_EVENTS: EventDef[] = [
       heading: "",
       body: "",
       button: "",
+    },
+  },
+  {
+    key: "review_request",
+    group: "Orders",
+    label: "Product review request (to the customer)",
+    audience: "customer",
+    description: "Sent once, when an order is marked completed, with the customer's own link to review what they bought.",
+    placeholders: ["firstName", "orderNumber"],
+    defaults: {
+      enabled: true,
+      fromEmail: "orders@serverembassy.com",
+      to: [],
+      replyTo: "orders@serverembassy.com",
+      subject: "How did we do? Review your order #{{orderNumber}}",
+      heading: "How is your hardware working out?",
+      body: "Your order is complete. Would you take a minute to review what you bought? Good or bad, your honest opinion helps other IT teams choose the right part.",
+      button: "Write a Review",
     },
   },
   {
@@ -646,6 +665,33 @@ export async function sendOrderStatus(input: OrderStatusEmailInput) {
   return deliver(s, { to: input.email, subject: rendered.subject, html: rendered.html });
 }
 
+// ── Product reviews ─────────────────────────────────────────────────────────
+
+export type ReviewRequest = { email: string; orderNumber: string; name: string; products: string[]; url: string };
+
+function reviewRequestEmail(s: EventSettings, r: ReviewRequest) {
+  const text = textFrom(s, { firstName: firstName(r.name), orderNumber: r.orderNumber });
+  return {
+    subject: text.subject || `Review your order #${r.orderNumber}`,
+    html: letter({
+      label: "Your review",
+      kicker: "Verified purchase",
+      heading: text.heading || "How did we do?",
+      subline: `Order #${escapeHtml(r.orderNumber)}`,
+      greeting: firstName(r.name),
+      bodyHtml: textToHtml(text.body || ""),
+      detailsHtml: detailsTable("You bought", r.products.map((title, i) => [`Item ${i + 1}`, title])),
+      button: { label: text.button || "Write a Review", href: r.url },
+    }),
+  };
+}
+
+export async function sendReviewRequest(r: ReviewRequest) {
+  const s = await settingsFor("review_request");
+  if (!s.enabled) return false;
+  return deliver(s, { to: r.email, ...reviewRequestEmail(s, r) });
+}
+
 // ── RFQ / RMA / B2B ─────────────────────────────────────────────────────────
 
 export type QuoteForMail = {
@@ -833,6 +879,16 @@ export async function sendTest(key: string, to: string) {
     const builtIn = await import("./email.service.js");
     const r = renderOrderStatusEmail(input, textFrom(s, { ...vars, status: "Shipped", statusSubject: STATUS_TEXT.shipped.subject, statusHeading: STATUS_TEXT.shipped.heading, statusMessage: builtIn.statusMessageFor("shipped") }))!;
     return { ok: await deliver(forced, { to, subject: `[TEST] ${r.subject}`, html: r.html }) };
+  }
+  if (def.key === "review_request") {
+    const mail = reviewRequestEmail(s, {
+      email: to,
+      orderNumber: "SE-TEST",
+      name: "Alex",
+      products: ["MA-SFP-1GB-TX Cisco Meraki SFP Transceiver (test)"],
+      url: `${storeOrigin(STORE)}/review`,
+    });
+    return { ok: await deliver(forced, { to, subject: `[TEST] ${mail.subject}`, html: mail.html }) };
   }
   if (def.key === "order_alert") {
     const html = letter({ label: "New order", kicker: "New order", heading: "New order #SE-TEST · $92.49 from Alex Carter", bodyHtml: textToHtml("This is a test of the new-order alert. Real alerts list the items, totals and address.") });

@@ -570,6 +570,11 @@ async function applyStatus(
       total: doc.total ?? undefined,
       shipment,
     }).catch((err) => console.error("Order status email failed:", err));
+    if (status === "completed" && previous !== status) {
+      import("./review.service.js")
+        .then((r) => r.requestReview(String(doc._id)))
+        .catch((err) => console.error("Review request failed:", err));
+    }
   }
   if (flow) fireOrderWebhook(doc, previous).catch(() => {});
   return mapDoc(doc);
