@@ -10,6 +10,7 @@ import {
   DOCUMENT_TYPES,
   DOCUMENT_STATUSES,
   DOCUMENT_PAYMENT_METHODS,
+  REVIEW_STATUSES,
 } from "../models/index.js";
 import * as productService from "../services/product.service.js";
 import * as catalogService from "../services/catalog.service.js";
@@ -25,6 +26,7 @@ import * as fedexService from "../services/fedex.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as documentService from "../services/document.service.js";
 import * as storeMail from "../services/store-mail.service.js";
+import * as reviewService from "../services/review.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
@@ -1084,6 +1086,46 @@ router.delete(
     }
   },
 );
+
+// ── Product reviews ─────────────────────────────────────────────────────────
+
+const reviewStaff = requireStaff(["super_admin", "admin", "content"]);
+
+router.get(
+  "/reviews",
+  reviewStaff,
+  validateQuery(
+    z.object({
+      page: z.coerce.number().int().min(1).optional(),
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+      status: z.enum(REVIEW_STATUSES).optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await reviewService.listReviews(req.query as Parameters<typeof reviewService.listReviews>[0]));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.patch("/reviews/:id", reviewStaff, validateBody(z.object({ status: z.enum(REVIEW_STATUSES) })), async (req, res, next) => {
+  try {
+    res.json(await reviewService.setReviewStatus(String(req.params.id), req.body.status));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.delete("/reviews/:id", reviewStaff, async (req, res, next) => {
+  try {
+    await reviewService.deleteReview(String(req.params.id));
+    res.status(204).send();
+  } catch (e) {
+    next(e);
+  }
+});
 
 // ── Estimates, invoices and purchase orders ─────────────────────────────────
 

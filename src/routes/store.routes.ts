@@ -7,6 +7,7 @@ import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as analyticsService from "../services/analytics.service.js";
+import * as reviewService from "../services/review.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
 import { requireAuth, requireCustomer } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
@@ -87,6 +88,44 @@ router.get("/products/by-ids", validateQuery(z.object({ ids: z.string().optional
     next(e);
   }
 });
+
+// ── Product reviews (verified buyers) ───────────────────────────────────────
+
+router.get("/products/:id/reviews", async (req, res, next) => {
+  try {
+    res.json(await reviewService.getProductReviews(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/reviews/:token", async (req, res, next) => {
+  try {
+    res.json(await reviewService.getReviewForm(String(req.params.token)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/reviews/:token",
+  validateBody(
+    z.object({
+      productId: z.string().regex(/^[0-9a-f]{24}$/),
+      rating: z.number().int().min(1).max(5),
+      title: z.string().trim().max(120).optional(),
+      body: z.string().trim().min(10).max(3000),
+      name: z.string().trim().min(1).max(60),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.status(201).json(await reviewService.submitReview(String(req.params.token), req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
 
 router.get("/products/:slug", async (req, res, next) => {
   try {
