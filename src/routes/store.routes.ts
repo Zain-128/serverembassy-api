@@ -6,6 +6,7 @@ import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
+import * as seoService from "../services/seo.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as reviewService from "../services/review.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
@@ -215,6 +216,15 @@ router.get("/settings", async (req, res, next) => {
       (req.headers.referer as string) ||
       "";
     res.json(await catalogService.getStoreSettings(origin));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Staff-written meta titles and descriptions of fixed pages, by path.
+router.get("/page-seo", async (_req, res, next) => {
+  try {
+    res.json(await seoService.getPageSeo());
   } catch (e) {
     next(e);
   }
