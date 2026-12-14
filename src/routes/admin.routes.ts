@@ -17,6 +17,7 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
+import * as seoService from "../services/seo.service.js";
 import * as uploadService from "../services/upload.service.js";
 import * as productExport from "../services/product-export.service.js";
 import * as productImport from "../services/product-import.service.js";
@@ -39,7 +40,8 @@ router.use(requireAuth, requireStaff());
 /**
  * Limited staff. "uploader" manages products only: upload, list, open, add, edit
  * and delete, reading the categories and brands the product form needs.
- * "editor" gets the same plus the blog and image uploads. Every other admin
+ * "editor" gets the same plus the blog, image uploads and the meta titles and
+ * descriptions of categories and pages. Every other admin
  * endpoint (orders, customers, settings, coupons, dashboard...) is refused.
  */
 const PRODUCT_ROUTES: Array<[method: string, path: RegExp]> = [
@@ -60,6 +62,12 @@ const BLOG_ROUTES: Array<[method: string, path: RegExp]> = [
   ["PATCH", /^\/blog\/[^/]+$/],
   ["DELETE", /^\/blog\/[^/]+$/],
   ["POST", /^\/uploads$/],
+];
+/** Meta title and description only; nothing else of a category or page can change here. */
+const SEO_ROUTES: Array<[method: string, path: RegExp]> = [
+  ["GET", /^\/seo\/pages$/],
+  ["PATCH", /^\/seo\/pages$/],
+  ["PATCH", /^\/seo\/categories\/[^/]+$/],
 ];
 /**
  * "sales" (sales agents): RFQ / RMA / B2B requests, contact inquiries, B2B
@@ -82,7 +90,7 @@ const SALES_ROUTES: Array<[method: string, path: RegExp]> = [
 ];
 const LIMITED_ROLES: Record<string, Array<[string, RegExp]>> = {
   uploader: PRODUCT_ROUTES,
-  editor: [...PRODUCT_ROUTES, ...BLOG_ROUTES],
+  editor: [...PRODUCT_ROUTES, ...BLOG_ROUTES, ...SEO_ROUTES],
   sales: SALES_ROUTES,
 };
 router.use((req, _res, next) => {
@@ -897,6 +905,38 @@ router.delete(
     }
   },
 );
+
+// ---- SEO: meta title and description of categories and fixed pages ----
+const seoEditors = requireStaff(["super_admin", "admin", "catalog", "content", "editor"]);
+const seoFields = z.object({
+  metaTitle: z.string().trim().max(200),
+  metaDescription: z.string().trim().max(500),
+});
+
+router.get("/seo/pages", seoEditors, async (_req, res, next) => {
+  try {
+    res.json(await seoService.listPages());
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.patch("/seo/pages", seoEditors, validateBody(seoFields.extend({ path: z.string().max(200) })), async (req, res, next) => {
+  try {
+    const { path, ...input } = req.body;
+    res.json(await seoService.updatePage(path, input));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.patch("/seo/categories/:id", seoEditors, validateBody(seoFields), async (req, res, next) => {
+  try {
+    res.json(await seoService.updateCategorySeo(req.params.id as string, req.body));
+  } catch (e) {
+    next(e);
+  }
+});
 
 // ---- Blog ----
 const blogFields = z.object({

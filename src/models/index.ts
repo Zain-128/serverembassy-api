@@ -9,7 +9,7 @@ export const STAFF_ROLES = [
   "content",
   // Products only: bulk upload, list, add, edit, delete.
   "uploader",
-  // Products like "uploader", plus the blog (posts and image uploads).
+  // Products like "uploader", plus the blog and the SEO page (meta titles of categories and pages).
   "editor",
 ] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
@@ -91,6 +91,9 @@ const categorySchema = new Schema(
     slug: { type: String, required: true, unique: true, index: true },
     name: { type: String, required: true },
     description: { type: String, default: "" },
+    /** <title> and meta description of the category page; empty = made from the name. */
+    metaTitle: { type: String, default: "" },
+    metaDescription: { type: String, default: "" },
     bannerTitle: String,
     bannerSubtitle: String,
     bannerImageUrl: String,
@@ -625,3 +628,17 @@ reviewSchema.index({ store: 1, productId: 1, status: 1, createdAt: -1 });
 reviewSchema.index({ store: 1, status: 1, createdAt: -1 });
 
 export const Review = model("Review", reviewSchema);
+
+/** Staff-written meta title and description of a fixed storefront page (home, about, policies...). */
+const pageSeoSchema = new Schema(
+  {
+    store: { type: String, required: true },
+    path: { type: String, required: true },
+    metaTitle: { type: String, default: "" },
+    metaDescription: { type: String, default: "" },
+  },
+  { timestamps: true },
+);
+pageSeoSchema.index({ store: 1, path: 1 }, { unique: true });
+
+export const PageSeo = model("PageSeo", pageSeoSchema);
