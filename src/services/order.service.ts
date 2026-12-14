@@ -332,9 +332,11 @@ export async function createOrder(input: CheckoutInput) {
       }
     }
 
+    const customer =
+      input.customerId && isValidObjectId(input.customerId) ? await Customer.exists({ _id: input.customerId }) : null;
     const order = await Order.create({
       orderNumber,
-      customerId: input.customerId && isValidObjectId(input.customerId) ? input.customerId : undefined,
+      customerId: customer?._id,
       email,
       paymentMethod: input.paymentMethod,
       paymentStatus,
