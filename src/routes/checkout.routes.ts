@@ -10,6 +10,7 @@ import * as documentService from "../services/document.service.js";
 import * as fedexService from "../services/fedex.service.js";
 import * as catalogService from "../services/catalog.service.js";
 import { validateBody } from "../middleware/validate.js";
+import { customerIdOf } from "../middleware/auth.js";
 import { generateSignedUrl, verifySignedUrl } from "../lib/signedUrl.js";
 import { AppError } from "../lib/errors.js";
 
@@ -165,7 +166,6 @@ router.post(
   validateBody(
     z.object({
       email: z.string().email("Invalid email address"),
-      customerId: z.string().optional(),
       paymentMethod: z.enum([
         "stripe",
         "cod",
@@ -219,6 +219,8 @@ router.post(
       }
       const order = await orderService.createOrder({
         ...req.body,
+        // From the login, never from the body: the order shows in this customer's dashboard.
+        customerId: customerIdOf(req),
         store: storeOrigin,
         type: storeOrigin,
       });

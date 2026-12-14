@@ -24,6 +24,18 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction) {
   }
 }
 
+/** The signed-in customer's id for routes guests can use too; undefined for guests and expired logins. */
+export function customerIdOf(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header?.startsWith("Bearer ")) return undefined;
+  try {
+    const auth = verifyToken(header.slice(7));
+    return auth.type === "customer" ? auth.sub : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function requireStaff(roles?: StaffRole[]) {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (!req.auth || req.auth.type !== "staff") {
