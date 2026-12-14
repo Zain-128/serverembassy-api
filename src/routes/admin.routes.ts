@@ -1043,7 +1043,19 @@ router.delete(
 router.get("/messages", async (req, res, next) => {
   try {
     const store = (req.query.type as string) || (req.query.store as string) || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || undefined;
-    res.json(await contactService.listContactMessages({ ...(store ? { store, type: store } : {}) }));
+    const filter = store ? { store, type: store } : {};
+    // The Server Embassy admin asks for a page and expects { items, total, ... }; older clients get the plain list.
+    if (req.query.page || req.query.limit) {
+      res.json(
+        await contactService.listContactMessagesPaginated({
+          page: Number(req.query.page) || undefined,
+          limit: Number(req.query.limit) || undefined,
+          ...filter,
+        }),
+      );
+      return;
+    }
+    res.json(await contactService.listContactMessages(filter));
   } catch (e) {
     next(e);
   }
