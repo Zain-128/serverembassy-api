@@ -1118,6 +1118,14 @@ router.patch("/reviews/:id", reviewStaff, validateBody(z.object({ status: z.enum
   }
 });
 
+router.post("/orders/:id/review-request", requireStaff(["super_admin", "admin", "finance"]), async (req, res, next) => {
+  try {
+    res.json(await reviewService.sendReviewLink(String(req.params.id)));
+  } catch (e) {
+    next(e);
+  }
+});
+
 router.delete("/reviews/:id", reviewStaff, async (req, res, next) => {
   try {
     await reviewService.deleteReview(String(req.params.id));

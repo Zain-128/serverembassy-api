@@ -49,7 +49,39 @@ function shortName(order: { shippingAddress?: any; billingAddress?: any }) {
 
 // ── Asking for a review ─────────────────────────────────────────────────────
 
-/** Emails the buyer their review link, once per order. */
+async function emailReviewLink(order: InstanceType<typeof Order>, products: string[]) {
+  if (!products.length) return false;
+  return sendReviewRequest({
+    email: order.email,
+    orderNumber: order.orderNumber,
+    name: shortName(order).split(" ")[0],
+    products,
+    url: `${storeOrigin(STORE)}/review?t=${reviewToken(String(order._id))}`,
+  });
+}
+
+/**
+ * "Send review link" in the admin: for orders completed before reviews existed,
+ * or to remind a buyer. Only lists products they have not reviewed yet.
+ */
+export async function sendReviewLink(orderId: string) {
+  const order = isValidObjectId(orderId) ? await Order.findOne({ _id: orderId, store: STORE }) : null;
+  if (!order) throw new AppError(404, "Order not found");
+  if (order.status !== "completed") {
+    throw new AppError(400, "Mark the order completed first. The customer then gets the review link by email.");
+  }
+  const reviewed = new Set((await Review.find({ orderId: order._id }).select("productId").lean()).map((r) => String(r.productId)));
+  const open = order.items.filter((i) => i.productId && !reviewed.has(String(i.productId)));
+  if (!open.length) throw new AppError(400, "The customer has already reviewed everything on this order.");
+  if (!(await emailReviewLink(order, open.map((i) => i.title)))) {
+    throw new AppError(502, "The email was not sent. In Email Settings → Orders, check that the product review request is switched on and its mailbox works.");
+  }
+  const reviewRequestedAt = new Date();
+  await Order.updateOne({ _id: order._id }, { $set: { reviewRequestedAt } });
+  return { reviewRequestedAt };
+}
+
+/** Emails the buyer their review link when the order completes, once per order. */
 export async function requestReview(orderId: string) {
   const order = await Order.findOneAndUpdate(
     { _id: orderId, store: STORE, status: "completed", reviewRequestedAt: null },
@@ -57,16 +89,7 @@ export async function requestReview(orderId: string) {
     { new: true },
   );
   if (!order) return false;
-  const items = order.items.filter((i) => i.productId);
-  const sent =
-    items.length > 0 &&
-    (await sendReviewRequest({
-      email: order.email,
-      orderNumber: order.orderNumber,
-      name: shortName(order).split(" ")[0],
-      products: items.map((i) => i.title),
-      url: `${storeOrigin(STORE)}/review?t=${reviewToken(String(order._id))}`,
-    }));
+  const sent = await emailReviewLink(order, order.items.filter((i) => i.productId).map((i) => i.title));
   // Not sent (email switched off or refused): leave the order open for a later try.
   if (!sent) await Order.updateOne({ _id: order._id }, { $set: { reviewRequestedAt: null } });
   return sent;
