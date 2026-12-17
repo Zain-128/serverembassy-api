@@ -8,6 +8,8 @@ const VIEW_PRODUCTS: Route[] = [
   ["GET", /^\/products\/[^/]+$/],
   ["GET", /^\/categories\/all$/],
   ["GET", /^\/brands$/],
+  // Server Embassy markup, to show the selling price next to the cost.
+  ["GET", /^\/pricing$/],
 ];
 const UPLOAD: Route = ["POST", /^\/uploads$/];
 const all = (base: string): Route[] =>
@@ -27,7 +29,7 @@ export const PERMISSIONS: Permission[] = [
   { key: "products.import", group: "Products", label: "Upload products from CSV", hint: "Can add new products and change existing ones", implies: ["products.view"], routes: [["POST", /^\/products\/import(\/check)?$/]] },
   { key: "products.export", group: "Products", label: "Export products to CSV", hint: "Can download the whole catalog", implies: ["products.view"], routes: [["POST", /^\/products\/export$/]] },
   { key: "products.delete", group: "Products", label: "Delete products", implies: ["products.view"], routes: [["DELETE", /^\/products\/[^/]+$/], ["POST", /^\/products\/bulk-delete$/]] },
-  { key: "categories", group: "Products", label: "Manage categories", routes: all("categories") },
+  { key: "categories", group: "Products", label: "Manage categories and their price %", hint: "Card fee and profit added to the cost", routes: [...all("categories"), ["GET", /^\/pricing$/], ["PUT", /^\/pricing$/]] },
   { key: "brands", group: "Products", label: "Manage brands", routes: all("brands") },
 
   { key: "dashboard", group: "Sales", label: "See the dashboard", hint: "Shows revenue and the latest orders and requests", routes: [["GET", /^\/dashboard$/], ["GET", /^\/orders$/], ["GET", /^\/quotes$/]] },

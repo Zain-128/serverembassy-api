@@ -13,6 +13,7 @@ import { validateBody } from "../middleware/validate.js";
 import { customerIdOf } from "../middleware/auth.js";
 import { generateSignedUrl, verifySignedUrl } from "../lib/signedUrl.js";
 import { AppError } from "../lib/errors.js";
+import { isServerEmbassy, seUnitPrice } from "../services/se-pricing.service.js";
 
 const router = Router();
 
@@ -90,7 +91,7 @@ router.post(
           throw new AppError(400, "Invalid catalog item provided for shipping calculation.");
         }
         const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
-        subtotal += Number(p.price || 0) * qty;
+        subtotal += (isServerEmbassy(rawStore) ? seUnitPrice(p) : Number(p.price || 0)) * qty;
         shippingItems.push({
           sku: p.sku,
           title: p.title,

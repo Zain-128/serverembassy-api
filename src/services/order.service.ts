@@ -19,6 +19,7 @@ import * as fedexService from "./fedex.service.js";
 import { sendOrderAlert, sendOrderStatusEmail, sendQuoteAlert } from "./email.service.js";
 import { carrierTrackingUrl, initialOrderStatus, orderStatusLabel } from "../lib/orderStatus.js";
 import { createHmac } from "node:crypto";
+import { seUnitPrice } from "./se-pricing.service.js";
 
 const ORDER_NUMBER_BASE = 1000;
 
@@ -216,7 +217,7 @@ export async function createOrder(input: CheckoutInput) {
 
     const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
     // Ignore any browser-submitted price; ALWAYS take verified price from database
-    const unitPrice = p.price;
+    const unitPrice = storeType === "serverembassy" ? seUnitPrice(p) : p.price;
     const title = p.title;
     const sku = p.sku;
     const productId = p._id;

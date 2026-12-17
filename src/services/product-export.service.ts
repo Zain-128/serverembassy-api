@@ -1,6 +1,7 @@
 import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
+import { isServerEmbassy } from "./se-pricing.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
 
 /**
@@ -20,6 +21,9 @@ export const EXPORT_COLUMNS = [
   "link",
   "price",
   "sale_price",
+  // Server Embassy: what we pay; the import reads these back as the price.
+  "cost_price",
+  "cost_sale_price",
   "brand",
   "gtin",
   "condition",
@@ -182,8 +186,13 @@ export async function exportProductsCsv(
   let count = 0;
   const cursor = Product.find(await exportFilter(opts)).sort({ createdAt: -1 }).lean().cursor();
   for await (const p of cursor) {
-    const price = Number(p.price);
-    const compare = Number(p.compareAtPrice);
+    const cost = Number(p.price);
+    const compareCost = Number(p.compareAtPrice);
+    const costOnSale = Number.isFinite(compareCost) && compareCost > cost;
+    // Server Embassy sells at its own prices; Power Line at cost.
+    const sePriced = isServerEmbassy(opts.store) && typeof p.sePrice === "number";
+    const price = sePriced ? Number(p.sePrice) : cost;
+    const compare = sePriced ? Number(p.seCompareAtPrice) : compareCost;
     const onSale = Number.isFinite(compare) && compare > price;
     const images = [...((p.images as Array<{ url: string; isPrimary?: boolean; sortOrder?: number }>) ?? [])]
       .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
@@ -203,6 +212,8 @@ export async function exportProductsCsv(
       link: productUrl(p.slug, opts.store),
       price: withUnit(money(onSale ? compare : price), "usd"),
       sale_price: onSale ? withUnit(money(price), "usd") : "",
+      cost_price: withUnit(money(costOnSale ? compareCost : cost), "usd"),
+      cost_sale_price: costOnSale ? withUnit(money(cost), "usd") : "",
       brand: brandName.get(String(p.brandId)) ?? "",
       gtin: p.gtin,
       condition: CONDITION_TO_FEED[String(p.condition)] ?? "new",
