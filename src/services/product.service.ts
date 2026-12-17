@@ -1,6 +1,7 @@
 import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product, type PublishStatus } from "../models/index.js";
 import { AppError, mapDoc } from "../lib/errors.js";
+import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 import { withMirroredImages } from "./image-mirror.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
 
@@ -56,6 +57,8 @@ export type ProductListQuery = {
   sort?: "price_asc" | "price_desc" | "newest" | "sku" | "rating";
   store?: string;
   type?: string;
+  /** Show and sort Server Embassy prices instead of cost. */
+  sePrices?: boolean;
 };
 
 async function getCategoryDescendantIds(categoryId: Types.ObjectId): Promise<Types.ObjectId[]> {
@@ -127,10 +130,13 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
     if (brand) filter.brandId = brand._id;
   }
 
+  // Server Embassy filters and sorts on its own prices.
+  const priceField = query.sePrices ? "sePrice" : "price";
   if (query.minPrice != null || query.maxPrice != null) {
-    filter.price = {};
-    if (query.minPrice != null) (filter.price as Record<string, number>).$gte = query.minPrice;
-    if (query.maxPrice != null) (filter.price as Record<string, number>).$lte = query.maxPrice;
+    const range: Record<string, number> = {};
+    if (query.minPrice != null) range.$gte = query.minPrice;
+    if (query.maxPrice != null) range.$lte = query.maxPrice;
+    filter[priceField] = range;
   }
 
   if (query.inStock) filter.stock = { $gt: 0 };
@@ -139,9 +145,9 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
 
   const sort: Record<string, 1 | -1> =
     query.sort === "price_asc"
-      ? { price: 1 }
+      ? { [priceField]: 1 }
       : query.sort === "price_desc"
-        ? { price: -1 }
+        ? { [priceField]: -1 }
         : query.sort === "sku"
           ? { sku: 1 }
           : query.sort === "rating"
@@ -154,7 +160,7 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   ]);
 
   return {
-    items: docs.map((d) => mapProduct(d)!),
+    items: docs.map((d) => (publicOnly ? forStorefront(mapProduct(d)!, Boolean(query.sePrices)) : mapProduct(d)!)),
     total,
     page,
     limit,
@@ -208,7 +214,7 @@ export async function getProductBySlug(slug: string, publicOnly = true, store?: 
   }
   const doc = await Product.findOne(filter).populate(productPopulate);
   if (!doc) throw new AppError(404, "Product not found");
-  return mapProduct(doc);
+  return publicOnly ? forStorefront(mapProduct(doc)!, isServerEmbassy(store)) : mapProduct(doc);
 }
 
 export async function getProductById(id: string) {
@@ -218,13 +224,13 @@ export async function getProductById(id: string) {
   return mapProduct(doc);
 }
 
-export async function getProductsByIds(ids: string[], publicOnly = true) {
+export async function getProductsByIds(ids: string[], publicOnly = true, sePrices = false) {
   const validIds = ids.filter((id) => isValidObjectId(id));
   if (!validIds.length) return [];
   const filter: Record<string, unknown> = { _id: { $in: validIds } };
   if (publicOnly) filter.status = "published";
   const docs = await Product.find(filter).populate(productPopulate);
-  return docs.map((d) => mapProduct(d)!);
+  return docs.map((d) => (publicOnly ? forStorefront(mapProduct(d)!, sePrices) : mapProduct(d)!));
 }
 
 /** Fills an empty meta title, meta description and product link for a new product. */
@@ -239,6 +245,7 @@ export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
 
 export async function createProduct(data: Record<string, unknown>) {
   const doc = await Product.create(withSeoDefaults(await withMirroredImages(data)));
+  await repriceSeProducts({ _id: doc._id });
   const populated = await Product.findById(doc._id).populate(productPopulate);
   return mapProduct(populated)!;
 }
@@ -254,9 +261,10 @@ export async function updateProduct(id: string, data: Record<string, unknown>) {
     patch = { ...patch };
     for (const k of ["metaTitle", "metaDescription"]) if (k in patch && !String(patch[k] ?? "").trim()) patch[k] = filled[k];
   }
-  const doc = await Product.findByIdAndUpdate(id, patch, { new: true }).populate(productPopulate);
-  if (!doc) throw new AppError(404, "Product not found");
-  return mapProduct(doc);
+  const found = await Product.findByIdAndUpdate(id, patch, { new: true });
+  if (!found) throw new AppError(404, "Product not found");
+  await repriceSeProducts({ _id: found._id });
+  return mapProduct(await Product.findById(found._id).populate(productPopulate));
 }
 
 export async function deleteProduct(id: string) {

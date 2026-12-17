@@ -76,6 +76,9 @@ const storeSettingsSchema = new Schema(
     freeShippingLabel: { type: String, default: "Free ground shipping on orders over $199" },
     taxRate: { type: Number, default: 0.07 },
     currency: { type: String, default: "USD" },
+    /** Server Embassy only: default card fee and profit % added to product cost. */
+    feePercent: Number,
+    profitPercent: Number,
   },
   { timestamps: true },
 );
@@ -100,6 +103,9 @@ const categorySchema = new Schema(
     /** <title> and meta description of the category page; empty = made from the name. */
     metaTitle: { type: String, default: "" },
     metaDescription: { type: String, default: "" },
+    /** Server Embassy markup %; unset = the parent category's, then the store default. */
+    seFeePercent: { type: Number, default: undefined },
+    seProfitPercent: { type: Number, default: undefined },
     bannerTitle: String,
     bannerSubtitle: String,
     bannerImageUrl: String,
@@ -143,8 +149,12 @@ const productSchema = new Schema(
     specs: { type: [{ label: String, value: String }], default: [] },
     condition: { type: String, enum: PRODUCT_CONDITIONS, default: "new" },
     warranty: { type: String, default: "30 Days" },
+    /** Cost: what we pay, and what Power Line shows. */
     price: { type: Number, required: true, min: 0, index: true },
     compareAtPrice: { type: Number, min: 0 },
+    /** Server Embassy prices: cost + the category's card fee and profit (services/se-pricing). */
+    sePrice: { type: Number, min: 0, index: true },
+    seCompareAtPrice: { type: Number, min: 0, default: null },
     stock: { type: Number, default: 0, min: 0 },
     weightLbs: { type: Number, default: 1, min: 0 },
     rating: { type: Number, default: 0, min: 0, max: 5 },

@@ -18,6 +18,7 @@ import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
+import * as sePricing from "../services/se-pricing.service.js";
 import * as staffService from "../services/staff.service.js";
 import { PERMISSIONS, allowsRoute, isFullAdmin, permissionsOf } from "../lib/permissions.js";
 import * as uploadService from "../services/upload.service.js";
@@ -152,6 +153,7 @@ const productBody = z.object({
     .optional(),
 });
 
+const percentCell = z.number().min(0).max(500).nullable().optional();
 const categoryFields = z.object({
   slug: z.string().min(1),
   name: z.string().min(1),
@@ -163,6 +165,9 @@ const categoryFields = z.object({
   icon: z.string().optional(),
   showOnHomepage: z.boolean().optional(),
   sortOrder: z.number().optional(),
+  /** Server Embassy markup; null = the parent's. */
+  seFeePercent: percentCell,
+  seProfitPercent: percentCell,
 });
 const categoryBody = categoryFields.partial();
 
@@ -359,6 +364,8 @@ const feedRow = z.object({
   link: feedCell,
   price: feedCell,
   salePrice: feedCell,
+  costPrice: feedCell,
+  costSalePrice: feedCell,
   brand: feedCell,
   condition: feedCell,
   gtin: feedCell,
@@ -484,7 +491,10 @@ router.patch(
   validateBody(categoryBody),
   async (req, res, next) => {
     try {
-      res.json(await catalogService.updateCategory(req.params.id as string, req.body));
+      const category = await catalogService.updateCategory(req.params.id as string, req.body);
+      // Moving a category or changing its % changes what its products sell for.
+      if (["parentId", "seFeePercent", "seProfitPercent"].some((k) => k in req.body)) await sePricing.repriceSeProducts();
+      res.json(category);
     } catch (e) {
       next(e);
     }
@@ -498,6 +508,28 @@ router.delete(
     try {
       await catalogService.deleteCategory(req.params.id as string);
       res.status(204).send();
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+// Server Embassy's default card fee and profit %, for categories that set none.
+router.get("/pricing", async (_req, res, next) => {
+  try {
+    res.json(await sePricing.getPricingDefaults());
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put(
+  "/pricing",
+  requireStaff(["super_admin", "admin", "catalog"]),
+  validateBody(z.object({ feePercent: z.number().min(0).max(500), profitPercent: z.number().min(0).max(500) })),
+  async (req, res, next) => {
+    try {
+      res.json(await sePricing.setPricingDefaults(req.body));
     } catch (e) {
       next(e);
     }

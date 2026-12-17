@@ -7,6 +7,7 @@ import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
+import { isServerEmbassy, publicCategory } from "../services/se-pricing.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as reviewService from "../services/review.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
@@ -53,6 +54,7 @@ router.get(
           sort: q.sort,
           store: target,
           type: target,
+          sePrices: isServerEmbassy(target),
         },
         true,
       );
@@ -84,7 +86,8 @@ router.get("/products/by-ids", validateQuery(z.object({ ids: z.string().optional
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    res.json(await productService.getProductsByIds(ids, true));
+    const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
+    res.json(await productService.getProductsByIds(ids, true, isServerEmbassy(origin)));
   } catch (e) {
     next(e);
   }
@@ -144,7 +147,7 @@ router.get("/products/:slug", async (req, res, next) => {
 router.get("/categories", async (req, res, next) => {
   try {
     const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json(await catalogService.getCategoryTree(origin));
+    res.json((await catalogService.getCategoryTree(origin)).map((c) => publicCategory(c as Record<string, unknown>)));
   } catch (e) {
     next(e);
   }
@@ -153,7 +156,7 @@ router.get("/categories", async (req, res, next) => {
 router.get("/categories/homepage", async (req, res, next) => {
   try {
     const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json(await catalogService.listCategories(true, origin));
+    res.json((await catalogService.listCategories(true, origin)).map(publicCategory));
   } catch (e) {
     next(e);
   }
@@ -161,7 +164,7 @@ router.get("/categories/homepage", async (req, res, next) => {
 
 router.get("/categories/:slug", async (req, res, next) => {
   try {
-    res.json(await catalogService.getCategoryBySlug(req.params.slug));
+    res.json(publicCategory(await catalogService.getCategoryBySlug(req.params.slug)));
   } catch (e) {
     next(e);
   }

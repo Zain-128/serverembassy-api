@@ -1,6 +1,7 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { productUrl, storeOrigin } from "../lib/product-seo.js";
 import { Product } from "../models/index.js";
+import { seUnitPrice } from "./se-pricing.service.js";
 
 function getSmtpConfig() {
   // Mail settings come only from the environment: with no SMTP_USER/SMTP_PASS, emails are skipped.
@@ -872,7 +873,7 @@ export async function findQuotedProduct(partNumber?: string): Promise<QuotedProd
   try {
     const rx = new RegExp(`^${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
     const p = await Product.findOne({ $or: [{ sku: rx }, { mpn: rx }], status: "published" })
-      .select("title sku slug images price condition stock")
+      .select("title sku slug images price sePrice condition stock")
       .lean();
     if (!p) return null;
     const imgs = (p.images ?? []) as Array<{ url?: string; isPrimary?: boolean }>;
@@ -883,7 +884,8 @@ export async function findQuotedProduct(partNumber?: string): Promise<QuotedProd
       sku: p.sku,
       url: productUrl(p.slug, "serverembassy"),
       image: /^https:\/\//.test(image) ? image : "",
-      price: Number(p.price) || 0,
+      // Only Server Embassy RFQs look a product up.
+      price: seUnitPrice(p),
       condition: condition[String(p.condition)] ?? "",
       stock: Number(p.stock) || 0,
     };

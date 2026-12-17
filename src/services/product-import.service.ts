@@ -4,6 +4,7 @@ import { mirrorPendingInBackground } from "./image-mirror.service.js";
 import { withSeoDefaults } from "./product.service.js";
 import { normalizeGtin } from "../lib/gtin.js";
 import { AppError } from "../lib/errors.js";
+import { repriceSeProducts } from "./se-pricing.service.js";
 
 /**
  * Bulk product import keyed on MPN.
@@ -34,6 +35,9 @@ export type ProductFeedRow = {
   link?: string;
   price?: string | number;
   salePrice?: string | number;
+  /** Our export's cost columns; when filled they are the price (price is then Server Embassy's own). */
+  costPrice?: string | number;
+  costSalePrice?: string | number;
   brand?: string;
   condition?: string;
   gtin?: string;
@@ -302,10 +306,14 @@ async function fieldsFromRow(
     set.condition = mapped;
   }
 
-  const price = toNumber(row.price);
-  const sale = toNumber(row.salePrice);
-  if (clean(row.price) && (price == null || price < 0)) throw new Error(`price "${row.price}" is not a number`);
-  if (clean(row.salePrice) && (sale == null || sale < 0)) throw new Error(`sale_price "${row.salePrice}" is not a number`);
+  // A re-uploaded export carries the cost in cost_price; its price column is the
+  // Server Embassy price, made from the cost, so it is not read.
+  const fromCost = Boolean(clean(row.costPrice) || clean(row.costSalePrice));
+  const [priceCell, saleCell, priceName] = fromCost ? [row.costPrice, row.costSalePrice, "cost_price"] : [row.price, row.salePrice, "price"];
+  const price = toNumber(priceCell);
+  const sale = toNumber(saleCell);
+  if (clean(priceCell) && (price == null || price < 0)) throw new Error(`${priceName} "${priceCell}" is not a number`);
+  if (clean(saleCell) && (sale == null || sale < 0)) throw new Error(`${priceName.replace("price", "sale_price")} "${saleCell}" is not a number`);
   if (price != null || sale != null) {
     const regular = price ?? current?.compareAtPrice ?? current?.price;
     if (regular == null) throw new Error("price is required");
@@ -390,7 +398,7 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
         continue;
       }
 
-      const missing = (["title", "price", "brand", "productType"] as const).filter((f) => !clean(row[f]));
+      const missing = (["title", "price", "brand", "productType"] as const).filter((f) => !clean(row[f]) && !(f === "price" && clean(row.costPrice)));
       if (missing.length) {
         throw new Error(`new product needs ${missing.map((m) => (m === "productType" ? "product_type" : m)).join(", ")}`);
       }
@@ -416,7 +424,10 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
 
   if (ops.length) await Product.bulkWrite(ops, { ordered: false });
   // Copy the new image links to this server without holding up the import.
-  if (result.created || result.updated) mirrorPendingInBackground();
+  if (result.created || result.updated) {
+    mirrorPendingInBackground();
+    await repriceSeProducts();
+  }
   return result;
 }
 
@@ -501,5 +512,6 @@ export async function bulkEditProducts(ids: string[], edit: BulkEdit) {
   if (!stages.length) throw new AppError(400, "Nothing to change");
 
   const r = await Product.updateMany({ _id: { $in: objectIds } }, stages);
+  await repriceSeProducts({ _id: { $in: objectIds } });
   return { matched: r.matchedCount, updated: r.modifiedCount };
 }
