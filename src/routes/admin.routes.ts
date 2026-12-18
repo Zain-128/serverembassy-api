@@ -44,7 +44,7 @@ router.use(requireAuth, requireStaff());
 // Staff open only what their permissions list; admins open everything.
 router.use(async (req, _res, next) => {
   try {
-    const user = await staffService.staffFromToken(req.auth!);
+    const user = await staffService.staffFromToken(req.auth!, req.headers["x-store-origin"]);
     req.auth!.role = user.role as StaffRole;
     if (!isFullAdmin(user.role)) {
       if (!allowsRoute(permissionsOf(user), req.method, req.path)) {
@@ -70,7 +70,7 @@ const staffFields = z.object({
 router.get("/staff", requireStaff(["super_admin", "admin"]), async (_req, res, next) => {
   try {
     res.json({
-      users: await staffService.listStaff(),
+      users: await staffService.listStaff(_req.headers["x-store-origin"]),
       permissions: PERMISSIONS.map(({ key, group, label, hint, implies }) => ({ key, group, label, hint, implies: implies ?? [] })),
     });
   } catch (e) {
@@ -93,7 +93,7 @@ router.post(
 
 router.patch("/staff/:id", requireStaff(["super_admin", "admin"]), validateBody(staffFields), async (req, res, next) => {
   try {
-    res.json(await staffService.updateStaff(String(req.params.id), req.body, { id: req.auth!.sub, role: req.auth!.role }));
+    res.json(await staffService.updateStaff(String(req.params.id), req.body, { id: req.auth!.sub, role: req.auth!.role, admin: req.headers["x-store-origin"] }));
   } catch (e) {
     next(e);
   }

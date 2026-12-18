@@ -12,7 +12,7 @@ router.post(
   validateBody(z.object({ email: z.string().email(), password: z.string().min(1) })),
   async (req, res, next) => {
     try {
-      const result = await authService.loginStaff(req.body.email, req.body.password);
+      const result = await authService.loginStaff(req.body.email, req.body.password, req.headers["x-store-origin"]);
       res.json(result);
     } catch (e) {
       next(e);
@@ -22,7 +22,7 @@ router.post(
 
 router.get("/me", requireAuth, async (req, res, next) => {
   try {
-    res.json(mapStaff(await staffFromToken(req.auth!)));
+    res.json(mapStaff(await staffFromToken(req.auth!, req.headers["x-store-origin"])));
   } catch (e) {
     next(e);
   }

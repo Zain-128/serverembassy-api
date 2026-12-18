@@ -2,11 +2,11 @@ import bcrypt from "bcryptjs";
 import { Customer, StaffUser, Invite, Order } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { signToken } from "../lib/jwt.js";
-import { mapStaff } from "./staff.service.js";
+import { barredFrom, mapStaff } from "./staff.service.js";
 
-export async function loginStaff(email: string, password: string) {
+export async function loginStaff(email: string, password: string, admin?: unknown) {
   const user = await StaffUser.findOne({ email: email.toLowerCase() });
-  if (!user || user.active === false) {
+  if (!user || user.active === false || barredFrom(user, admin)) {
     throw new AppError(401, "Invalid email or password");
   }
 
