@@ -514,7 +514,7 @@ router.delete(
   },
 );
 
-// Server Embassy's default card fee and profit %, for categories that set none.
+// Server Embassy's card fee % and profit slabs, for categories that set no % of their own.
 router.get("/pricing", async (_req, res, next) => {
   try {
     res.json(await sePricing.getPricingDefaults());
@@ -526,7 +526,12 @@ router.get("/pricing", async (_req, res, next) => {
 router.put(
   "/pricing",
   requireStaff(["super_admin", "admin", "catalog"]),
-  validateBody(z.object({ feePercent: z.number().min(0).max(500), profitPercent: z.number().min(0).max(500) })),
+  validateBody(
+    z.object({
+      feePercent: z.number().min(0).max(500),
+      profitSlabs: z.array(z.object({ upTo: z.number().positive().max(100_000_000).nullable(), percent: z.number().min(0).max(500) })).min(1).max(30),
+    }),
+  ),
   async (req, res, next) => {
     try {
       res.json(await sePricing.setPricingDefaults(req.body));

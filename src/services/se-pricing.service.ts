@@ -5,13 +5,26 @@ import { AppError } from "../lib/errors.js";
 /**
  * Server Embassy prices. A product's `price` and `compareAtPrice` are its cost
  * (what Power Line also shows). Server Embassy sells at cost + card fee % +
- * profit % (added together: $100 at 4% + 10% is $114), stored in `sePrice` and
+ * profit % (added together: $100 at 4% + 60% is $164), stored in `sePrice` and
  * `seCompareAtPrice` so the store can filter, sort and charge on them.
- * Each category may set its own percents; an empty one uses its parent's, and
- * at the top the store defaults (4% and 10%).
+ * The profit % comes from the cost's price slab; a category may set one fixed
+ * profit % and its own card fee instead, which its subcategories follow.
  */
 export const DEFAULT_FEE_PERCENT = 4;
-export const DEFAULT_PROFIT_PERCENT = 10;
+/** Costs up to and including `upTo` get `percent`; the last slab (null) is everything above. */
+export type ProfitSlab = { upTo: number | null; percent: number };
+export const DEFAULT_PROFIT_SLABS: ProfitSlab[] = [
+  { upTo: 100, percent: 60 },
+  { upTo: 200, percent: 55 },
+  { upTo: 300, percent: 45 },
+  { upTo: 600, percent: 40 },
+  { upTo: 900, percent: 35 },
+  { upTo: 1200, percent: 30 },
+  { upTo: 1500, percent: 27 },
+  { upTo: 2000, percent: 23 },
+  { upTo: 2500, percent: 17 },
+  { upTo: null, percent: 10 },
+];
 const SETTINGS_KEY = "serverembassy";
 /** Lucky Girl items are not sold on Server Embassy. */
 const HARDWARE = { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } };
@@ -19,37 +32,41 @@ const HARDWARE = { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } };
 export const isServerEmbassy = (store?: unknown) => /server-?embassy/i.test(String(store ?? ""));
 
 export async function getPricingDefaults() {
-  const s = await StoreSettings.findOne({ key: SETTINGS_KEY }).select("feePercent profitPercent").lean();
-  return {
-    feePercent: s?.feePercent ?? DEFAULT_FEE_PERCENT,
-    profitPercent: s?.profitPercent ?? DEFAULT_PROFIT_PERCENT,
-  };
+  const s = await StoreSettings.findOne({ key: SETTINGS_KEY }).select("feePercent profitSlabs").lean();
+  const slabs = (s?.profitSlabs ?? []).map((x) => ({ upTo: x.upTo ?? null, percent: x.percent }));
+  return { feePercent: s?.feePercent ?? DEFAULT_FEE_PERCENT, profitSlabs: slabs.length ? slabs : DEFAULT_PROFIT_SLABS };
 }
 
-export async function setPricingDefaults(input: { feePercent: number; profitPercent: number }) {
+export async function setPricingDefaults(input: { feePercent: number; profitSlabs: ProfitSlab[] }) {
+  const slabs = input.profitSlabs;
+  slabs.forEach((slab, i) => {
+    const last = i === slabs.length - 1;
+    if (last !== (slab.upTo === null)) throw new AppError(400, "Only the last slab is open-ended");
+    if (i > 0 && slab.upTo !== null && slab.upTo <= slabs[i - 1].upTo!) throw new AppError(400, "Each slab must end above the one before it");
+  });
   await StoreSettings.updateOne({ key: SETTINGS_KEY }, { $set: input }, { upsert: true });
   await repriceSeProducts();
   return getPricingDefaults();
 }
 
-/** Total markup % of every category, after following parents to the defaults. */
+/** Every category's card fee, and its fixed profit % when it or a parent sets one (else null: by slab). */
 export async function categoryMarkups() {
   const [defaults, cats] = await Promise.all([
     getPricingDefaults(),
     Category.find().select("parentId seFeePercent seProfitPercent").lean(),
   ]);
   const byId = new Map(cats.map((c) => [String(c._id), c]));
-  const pick = (id: string, field: "seFeePercent" | "seProfitPercent", fallback: number) => {
+  const pick = (id: string, field: "seFeePercent" | "seProfitPercent") => {
     const seen = new Set<string>();
     for (let c = byId.get(id); c && !seen.has(String(c._id)); c = c.parentId ? byId.get(String(c.parentId)) : undefined) {
       seen.add(String(c._id));
       if (typeof c[field] === "number") return c[field] as number;
     }
-    return fallback;
+    return null;
   };
-  const markups = new Map<string, { feePercent: number; profitPercent: number }>();
+  const markups = new Map<string, { feePercent: number; profitPercent: number | null }>();
   for (const id of byId.keys()) {
-    markups.set(id, { feePercent: pick(id, "seFeePercent", defaults.feePercent), profitPercent: pick(id, "seProfitPercent", defaults.profitPercent) });
+    markups.set(id, { feePercent: pick(id, "seFeePercent") ?? defaults.feePercent, profitPercent: pick(id, "seProfitPercent") });
   }
   return { defaults, markups };
 }
@@ -63,19 +80,31 @@ const round2 = (expr: unknown) => ({ $round: [expr, 2] });
  */
 export async function repriceSeProducts(filter: Record<string, unknown> = {}) {
   const { defaults, markups } = await categoryMarkups();
-  const groups = new Map<number, Types.ObjectId[]>();
+  const slabs = defaults.profitSlabs;
+  // Profit % of a product's cost, as a Mongo expression.
+  const bySlab = {
+    $switch: {
+      branches: slabs.slice(0, -1).map((x) => ({ case: { $lte: ["$price", x.upTo] }, then: x.percent })),
+      default: slabs[slabs.length - 1].percent,
+    },
+  };
+  const groups = new Map<string, { feePercent: number; profitPercent: number | null; ids: Types.ObjectId[] }>();
   for (const [id, m] of markups) {
-    const factor = 1 + (m.feePercent + m.profitPercent) / 100;
-    groups.set(factor, [...(groups.get(factor) ?? []), new Types.ObjectId(id)]);
+    const key = `${m.feePercent}|${m.profitPercent}`;
+    if (!groups.has(key)) groups.set(key, { ...m, ids: [] });
+    groups.get(key)!.ids.push(new Types.ObjectId(id));
   }
   const allIds = [...markups.keys()].map((id) => new Types.ObjectId(id));
-  const jobs: Array<[number, Record<string, unknown>]> = [...groups].map(([factor, ids]) => [factor, { categoryId: { $in: ids } }]);
+  const factorOf = (fee: number, profit: number | null) =>
+    profit === null ? { $add: [1, { $divide: [{ $add: [fee, bySlab] }, 100] }] } : 1 + (fee + profit) / 100;
+  const jobs: Array<[unknown, Record<string, unknown>]> = [...groups.values()].map((g) => [factorOf(g.feePercent, g.profitPercent), { categoryId: { $in: g.ids } }]);
   // A product whose category is gone sells at the defaults.
-  jobs.push([1 + (defaults.feePercent + defaults.profitPercent) / 100, { categoryId: { $nin: allIds } }]);
+  jobs.push([factorOf(defaults.feePercent, null), { categoryId: { $nin: allIds } }]);
 
   let updated = 0;
   for (const [factor, byCategory] of jobs) {
     const sePrice = round2({ $multiply: [{ $ifNull: ["$price", 0] }, factor] });
+    // The list price moves by the same factor, so the discount shown stays the same.
     const seCompare = { $cond: [{ $gt: ["$compareAtPrice", 0] }, round2({ $multiply: ["$compareAtPrice", factor] }), null] };
     const r = await Product.updateMany(
       {
