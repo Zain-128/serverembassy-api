@@ -55,8 +55,8 @@ const staffUserSchema = new Schema(
     fullName: { type: String, default: "" },
     role: { type: String, enum: STAFF_ROLES, default: "catalog" },
     active: { type: Boolean, default: true },
-    /** "powerline": a Power Line account, kept out of the Server Embassy admin. */
-    store: { type: String, enum: ["powerline"] },
+    /** The one store whose admin and records this account opens; unset = serverembassy. */
+    store: { type: String, enum: ["serverembassy", "powerline", "luckygirl"] },
     /** Keys from lib/permissions; unset = the role's defaults. Admins need none. */
     permissions: { type: [String], default: undefined },
     /** Logins from before this moment stop working. */

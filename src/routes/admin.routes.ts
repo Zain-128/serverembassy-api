@@ -20,6 +20,7 @@ import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
 import * as sePricing from "../services/se-pricing.service.js";
 import * as staffService from "../services/staff.service.js";
+import { keepToStore, storeOf } from "../lib/staff-store.js";
 import { PERMISSIONS, allowsRoute, isFullAdmin, permissionsOf } from "../lib/permissions.js";
 import * as uploadService from "../services/upload.service.js";
 import * as productExport from "../services/product-export.service.js";
@@ -46,6 +47,7 @@ router.use(async (req, _res, next) => {
   try {
     const user = await staffService.staffFromToken(req.auth!, req.headers["x-store-origin"]);
     req.auth!.role = user.role as StaffRole;
+    await keepToStore(req, storeOf(user));
     if (!isFullAdmin(user.role)) {
       if (!allowsRoute(permissionsOf(user), req.method, req.path)) {
         throw new AppError(403, "Your account can't open this section");
@@ -84,7 +86,7 @@ router.post(
   validateBody(staffFields.omit({ active: true }).required({ password: true, access: true }).extend({ email: z.string().trim().email().max(200) })),
   async (req, res, next) => {
     try {
-      res.status(201).json(await staffService.createStaff(req.body));
+      res.status(201).json(await staffService.createStaff(req.body, req.headers["x-store-origin"]));
     } catch (e) {
       next(e);
     }

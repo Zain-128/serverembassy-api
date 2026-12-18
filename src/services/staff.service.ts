@@ -4,10 +4,7 @@ import { StaffUser, type StaffRole } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import type { JwtPayload } from "../lib/jwt.js";
 import { isFullAdmin, normalizePermissions, permissionsOf } from "../lib/permissions.js";
-import { isServerEmbassy } from "./se-pricing.service.js";
-
-/** Power Line accounts are not used in, or shown by, the Server Embassy admin. */
-export const barredFrom = (user: { store?: string | null }, admin?: unknown) => user.store === "powerline" && isServerEmbassy(admin);
+import { barredFrom, storeNamed, storeOf } from "../lib/staff-store.js";
 
 /**
  * The account behind a staff token, read on every admin request so that a
@@ -32,6 +29,7 @@ export function mapStaff(user: StaffDoc) {
     email: user.email,
     fullName: user.fullName,
     role: user.role,
+    store: storeOf(user),
     active: user.active !== false,
     fullAccess: isFullAdmin(user.role),
     permissions: permissionsOf(user),
@@ -59,7 +57,7 @@ function accessFields(access: "admin" | "staff", permissions: string[] = []) {
   return { role: "staff" as StaffRole, permissions: list };
 }
 
-export async function createStaff(input: StaffInput & { email: string; password: string; access: "admin" | "staff" }) {
+export async function createStaff(input: StaffInput & { email: string; password: string; access: "admin" | "staff" }, admin?: unknown) {
   const email = input.email.trim().toLowerCase();
   if (await StaffUser.exists({ email })) throw new AppError(409, "A user with this email already exists");
   const user = await StaffUser.create({
@@ -67,6 +65,8 @@ export async function createStaff(input: StaffInput & { email: string; password:
     fullName: input.fullName ?? "",
     passwordHash: await bcrypt.hash(input.password, 12),
     active: true,
+    // New users belong to the store whose admin made them.
+    store: storeNamed(admin) ?? "serverembassy",
     ...accessFields(input.access, input.permissions),
   });
   return mapStaff(user);
