@@ -127,7 +127,8 @@ async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> 
 async function exportFilter(opts: ExportOptions) {
   if (opts.ids?.length) return { _id: { $in: cleanIds(opts.ids) } };
   const and: Record<string, unknown>[] = [];
-  if (opts.gmcOnly) and.push({ gmc: true, status: "published" });
+  // Google refuses products without a price ("Call for Price").
+  if (opts.gmcOnly) and.push({ gmc: true, status: "published", price: { $gt: 0 } });
   if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
   if (opts.brandSlug) {
     const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();

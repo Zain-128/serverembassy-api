@@ -1,6 +1,7 @@
 import { Types } from "mongoose";
 import { Category, Product, StoreSettings } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
+import { env } from "../config/env.js";
 
 /**
  * Server Embassy prices. A product's `price` and `compareAtPrice` are its cost
@@ -117,7 +118,20 @@ export async function repriceSeProducts(filter: Record<string, unknown> = {}) {
     );
     updated += r.modifiedCount;
   }
+  // A catalog-wide change (slabs, a category's %) must not wait for the nightly feed.
+  if (updated && !Object.keys(filter).length) await refreshGoogleFeed();
   return updated;
+}
+
+async function refreshGoogleFeed() {
+  if (env.NODE_ENV !== "production" && !process.env.FEED_DIR) return;
+  try {
+    const { generateFeed } = await import("./feed.service.js");
+    const feed = await generateFeed("google-merchant.csv");
+    console.log(`[se-pricing] Google feed rebuilt with the new prices: ${feed.products} products`);
+  } catch (e) {
+    console.error("[se-pricing] could not rebuild the Google feed:", e);
+  }
 }
 
 /** Re-prices in the background; for start-up. */
