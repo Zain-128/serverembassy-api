@@ -76,9 +76,9 @@ const storeSettingsSchema = new Schema(
     freeShippingLabel: { type: String, default: "Free ground shipping on orders over $199" },
     taxRate: { type: Number, default: 0.07 },
     currency: { type: String, default: "USD" },
-    /** Server Embassy only: default card fee and profit % added to product cost. */
+    /** Server Embassy only: card fee %, and profit % by cost (upTo null = everything above). */
     feePercent: Number,
-    profitPercent: Number,
+    profitSlabs: { type: [{ _id: false, upTo: { type: Number, default: null }, percent: Number }], default: undefined },
   },
   { timestamps: true },
 );
@@ -103,7 +103,7 @@ const categorySchema = new Schema(
     /** <title> and meta description of the category page; empty = made from the name. */
     metaTitle: { type: String, default: "" },
     metaDescription: { type: String, default: "" },
-    /** Server Embassy markup %; unset = the parent category's, then the store default. */
+    /** Server Embassy markup %; unset = the parent category's, then the store's fee and profit slabs. */
     seFeePercent: { type: Number, default: undefined },
     seProfitPercent: { type: Number, default: undefined },
     bannerTitle: String,
