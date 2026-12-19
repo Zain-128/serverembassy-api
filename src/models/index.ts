@@ -376,6 +376,9 @@ const quoteSchema = new Schema(
     /** What the form was: a request for quotation, a return (RMA) or a B2B / procurement inquiry. */
     kind: { type: String, enum: ["rfq", "rma", "b2b"], default: "rfq", index: true },
     assignedTo: { type: Schema.Types.ObjectId, ref: "StaffUser" },
+    /** When the team was alerted by email and which mailboxes accepted it (empty: the alert failed). */
+    alertAt: Date,
+    alertSentTo: { type: [String], default: undefined },
     store: { type: String, default: "powerline", index: true },
     type: { type: String, default: "powerline", index: true },
   },
