@@ -1,6 +1,6 @@
 import nodemailer, { type Transporter } from "nodemailer";
 import { productUrl, storeOrigin } from "../lib/product-seo.js";
-import { Product } from "../models/index.js";
+import { Product, Quote } from "../models/index.js";
 import { seUnitPrice } from "./se-pricing.service.js";
 
 function getSmtpConfig() {
@@ -35,6 +35,39 @@ function getTransporter(): Transporter | null {
   return transporter;
 }
 
+let powerlineTransporter: Transporter | null = null;
+
+/**
+ * Sends a Power Line email from its own mailbox when POWERLINE_SMTP_USER / POWERLINE_SMTP_PASS are set
+ * (Hostinger by default), so the sender's domain matches the store. Without them, or if that login
+ * fails, it goes out through the main login.
+ */
+async function sendPowerlineMail(msg: { fromName: string; to: string; replyTo?: string; subject: string; html: string }) {
+  const { fromName, ...mail } = msg;
+  const user = (process.env.POWERLINE_SMTP_USER || "").trim();
+  const pass = process.env.POWERLINE_SMTP_PASS || "";
+  if (user && pass) {
+    const port = Number(process.env.POWERLINE_SMTP_PORT || 465);
+    powerlineTransporter ??= nodemailer.createTransport({
+      host: process.env.POWERLINE_SMTP_HOST || "smtp.hostinger.com",
+      port,
+      secure: port === 465,
+      auth: { user, pass },
+    });
+    try {
+      return await powerlineTransporter.sendMail({ ...mail, from: { name: fromName, address: user } });
+    } catch (err) {
+      console.error("❌ [Email] Power Line mailbox could not send, using the main login:", (err as Error).message);
+    }
+  }
+  const main = getTransporter();
+  if (!main) throw new Error("No SMTP login is set up");
+  return main.sendMail({ ...mail, from: { name: fromName, address: getSmtpConfig().user } });
+}
+
+/** Subjects are one line: form input must not break them up. */
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+
 export function isPowerlineStore(store?: string, type?: string): boolean {
   const s = `${store || ""} ${type || ""}`.toLowerCase();
   if (s.includes("server") || s.includes("embassy") || s.includes("lucky") || s.includes("scoop")) {
@@ -62,10 +95,6 @@ export function textToHtml(text: string, pStyle = "font-size:15px;line-height:1.
     .join("");
 }
 
-/** Server Embassy RFQ emails come from this mailbox; customers are pointed to the sales mailbox. */
-function seRfqEmail(): string {
-  return (process.env.SERVEREMBASSY_RFQ_EMAIL || "rfq@serverembassy.com").trim();
-}
 function seSalesEmail(): string {
   return (process.env.SERVEREMBASSY_SALES_EMAIL || "sales@serverembassy.com").trim();
 }
@@ -114,144 +143,103 @@ export async function sendQuoteAlert(quote: {
   if (!isPowerlineStore(quote.store, quote.type)) {
     return (await import("./store-mail.service.js")).sendQuoteEmails(quote);
   }
-  const cfg = getSmtpConfig();
-  const transport = getTransporter();
-  if (!transport) {
-    console.warn("⚠️ [Email] SMTP not configured. Skipping quote alert email.");
-    return false;
-  }
+  return sendPowerlineQuoteEmails(quote);
+}
 
-  const isPl = isPowerlineStore(quote.store, quote.type);
-  const storeName = getStoreTitle(quote.store, quote.type);
-  const quoteId = String(quote.id || quote._id || "N/A");
-  const dateStr = new Date(quote.createdAt || Date.now()).toLocaleString("en-US", {
+const QUOTE_KIND_LABEL: Record<string, string> = { rfq: "quote request", rma: "return (RMA) request", b2b: "B2B / procurement request" };
+
+/**
+ * Power Line: the alert with every field of the form goes to the RFQ mailbox, the info mailbox and the
+ * shared notify address, one email each so a problem with one does not stop the others. Then the
+ * customer gets a confirmation. Whether the alert went out is saved on the quote for the admin.
+ */
+async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>[0]) {
+  const storeName = "Power Line Devices";
+  const rfqEmail = process.env.POWERLINE_RFQ_EMAIL || "RFQ@powerlinedevices.com";
+  const infoEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
+  const recipients = [
+    ...new Map([rfqEmail, infoEmail, getSmtpConfig().notifyEmail].filter(Boolean).map((e) => [e.toLowerCase(), e])).values(),
+  ];
+  const kind = QUOTE_KIND_LABEL[quote.kind || "rfq"] ?? QUOTE_KIND_LABEL.rfq;
+  const received = new Date(quote.createdAt || Date.now()).toLocaleString("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "America/New_York",
   });
 
-  // Dedicated Power Line RFQ mailbox
-  const plRfqEmail = process.env.POWERLINE_RFQ_EMAIL || "RFQ@powerlinedevices.com";
-  const adminRecipients = isPl
-    ? Array.from(new Set([plRfqEmail, cfg.notifyEmail].filter(Boolean)))
-    : Array.from(new Set([seRfqEmail(), cfg.notifyEmail].filter(Boolean)));
-  const replyToCustomer = isPl ? plRfqEmail : seSalesEmail();
-  const product = isPl ? null : await findQuotedProduct(quote.partNumber);
-
+  const email = escapeHtml(quote.email);
+  const rows: [string, string][] = [
+    ["Name", escapeHtml(quote.name)],
+    ["Company", escapeHtml(quote.company || "Not provided")],
+    ["Email", `<a href="mailto:${email}" style="color:#0066ff">${email}</a>`],
+    ["Phone", escapeHtml(quote.phone || "Not provided")],
+    ["Part number", escapeHtml(quote.partNumber || "Not provided")],
+    ["Quantity", String(quote.quantity ?? "Not provided")],
+    ["Target price", quote.targetPrice != null ? formatCurrency(quote.targetPrice) : "Not provided"],
+    ["Message", escapeHtml(quote.message || "No message").replace(/\n/g, "<br>")],
+    ["Received", `${received} (New York time)`],
+  ];
   const adminHtml = `
-  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 620px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-    <div style="background: #0f172a; padding: 24px 32px; color: #ffffff;">
-      <span style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #38bdf8;">${storeName} Enterprise</span>
-      <h2 style="margin: 6px 0 0; font-size: 22px; font-weight: 700;">New Quote / RFQ Submission</h2>
-    </div>
-    <div style="padding: 28px 32px;">
-      <p style="font-size: 14px; color: #475569; margin: 0 0 20px;">A new inbound bulk-quote request has been submitted on <strong>${storeName}</strong>.</p>
-      
-      <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600; width: 140px;">Customer / Company:</td>
-          <td style="padding: 10px 0; color: #0f172a; font-weight: 600;">${quote.name} ${quote.company ? `(${quote.company})` : ""}</td>
-        </tr>
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Email:</td>
-          <td style="padding: 10px 0; color: #0284c7;"><a href="mailto:${quote.email}" style="color: #0284c7; text-decoration: none;">${quote.email}</a></td>
-        </tr>
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Phone:</td>
-          <td style="padding: 10px 0; color: #0f172a;">${quote.phone || "Not provided"}</td>
-        </tr>
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Part / SKU:</td>
-          <td style="padding: 10px 0; color: #0f172a; font-family: monospace; font-weight: 700;">${quote.partNumber || "General Hardware Inquiry"}</td>
-        </tr>${
-          product
-            ? `
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Product:</td>
-          <td style="padding: 10px 0; color: #0f172a;"><a href="${product.url}" style="color: #0284c7; text-decoration: none;">${escapeHtml(product.title)}</a><br><span style="color:#64748b;font-size:12px">${product.price > 0 ? `List ${formatCurrency(product.price)} · ` : ""}${product.stock > 0 ? `${product.stock} in stock` : "Out of stock"}</span></td>
-        </tr>`
-            : ""
-        }
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Requested Quantity:</td>
-          <td style="padding: 10px 0; color: #0f172a; font-weight: 700;">${quote.quantity ?? "N/A"}</td>
-        </tr>
-        ${
-          quote.targetPrice
-            ? `
-        <tr style="border-bottom: 1px solid #f1f5f9;">
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600;">Target Unit Price:</td>
-          <td style="padding: 10px 0; color: #16a34a; font-weight: 700;">${formatCurrency(quote.targetPrice)}</td>
-        </tr>`
-            : ""
-        }
-        <tr>
-          <td style="padding: 10px 0; color: #64748b; font-weight: 600; vertical-align: top;">Message:</td>
-          <td style="padding: 10px 0; color: #334155; line-height: 1.5;">${quote.message || "No additional message."}</td>
-        </tr>
-      </table>
-
-      <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8;">
-        Submitted at ${dateStr} • Routed to: ${isPl ? plRfqEmail : cfg.notifyEmail}
-      </div>
+  <div style="font-family:Arial,Helvetica,sans-serif;max-width:620px;margin:0 auto;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="background:#0f172a;padding:20px 28px;color:#ffffff"><h2 style="margin:0;font-size:20px">New ${kind}</h2><p style="margin:4px 0 0;font-size:13px">From the ${storeName} website</p></div>
+    <div style="padding:20px 28px">
+      <table style="width:100%;border-collapse:collapse;font-size:14px">${rows
+        .map(
+          ([label, value]) =>
+            `<tr><td style="padding:9px 12px 9px 0;color:#64748b;width:120px;vertical-align:top;border-bottom:1px solid #f1f5f9">${label}</td><td style="padding:9px 0;color:#0f172a;line-height:1.5;border-bottom:1px solid #f1f5f9">${value}</td></tr>`,
+        )
+        .join("")}</table>
+      <p style="margin:18px 0 0;font-size:13px;color:#64748b">Reply to this email to answer the customer directly.</p>
     </div>
   </div>`;
+  const about = quote.partNumber ? `${quote.partNumber}${quote.quantity != null ? `, qty ${quote.quantity}` : ""}` : "website inquiry";
 
-  const customerHtml = !isPl ? renderRfqReceivedEmail(quote, product).html : `
-  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-    <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
-      <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Quote Request Received</h2>
-      <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">${storeName} Enterprise Hardware Desk</p>
-    </div>
-    <div style="padding: 28px 32px;">
-      <p style="font-size: 15px; color: #334155; line-height: 1.6; margin: 0 0 16px;">Dear ${quote.name},</p>
-      <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 20px;">
-        Thank you for contacting <strong>${storeName}</strong>. Our enterprise hardware procurement desk has received your Request for Quotation (RFQ) and is reviewing current availability and volume discount tiers.
-      </p>
+  const results = await Promise.allSettled(
+    recipients.map((to) =>
+      sendPowerlineMail({
+        fromName: storeName,
+        to,
+        replyTo: quote.email,
+        subject: oneLine(`New ${kind}: ${about} - ${quote.name}`),
+        html: adminHtml,
+      }),
+    ),
+  );
+  const sentTo = recipients.filter((_, i) => results[i].status === "fulfilled");
+  results.forEach((res, i) => {
+    if (res.status === "rejected") console.error(`❌ [Email] Power Line quote alert to ${recipients[i]} failed:`, res.reason);
+  });
+  if (sentTo.length) console.log(`✅ [Email] Power Line quote alert sent to ${sentTo.join(", ")}`);
+  if (quote._id) {
+    await Quote.updateOne({ _id: quote._id }, { $set: { alertSentTo: sentTo, alertAt: new Date() } }).catch((err) =>
+      console.error("❌ [Email] Could not save the quote alert result:", err),
+    );
+  }
 
-      <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 18px 20px; margin-bottom: 24px;">
-        <div style="font-size: 13px; font-weight: 700; color: #0f172a; margin-bottom: 12px;">RFQ Summary</div>
-        <div style="font-size: 13px; color: #475569; margin-bottom: 6px;"><strong>Part / SKU:</strong> ${quote.partNumber || "Hardware inquiry"}</div>
-        <div style="font-size: 13px; color: #475569; margin-bottom: 6px;"><strong>Requested Quantity:</strong> ${quote.quantity ?? "N/A"}</div>
-        ${quote.targetPrice ? `<div style="font-size: 13px; color: #475569; margin-bottom: 6px;"><strong>Target Price:</strong> ${formatCurrency(quote.targetPrice)}</div>` : ""}
-      </div>
-
-      <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 16px;">
-        A dedicated account manager will be in touch with an official quotation within 1-2 business hours.
-      </p>
-      <p style="font-size: 14px; color: #475569; margin: 0;">
-        Need immediate assistance? Reply directly to this email or reach our procurement desk at <strong><a href="mailto:${replyToCustomer}" style="color: #0066ff; text-decoration: none;">${replyToCustomer}</a></strong>.
-      </p>
-    </div>
-    <div style="background: #f8fafc; padding: 14px 32px; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0;">
-      © ${new Date().getFullYear()} ${storeName}. All rights reserved.
+  const customerHtml = `
+  <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="background:#0066ff;padding:20px 28px;color:#ffffff"><h2 style="margin:0;font-size:20px">We received your ${kind}</h2></div>
+    <div style="padding:20px 28px;font-size:14px;line-height:1.6;color:#475569">
+      <p>Dear ${escapeHtml(quote.name)},</p>
+      <p>Thank you for contacting ${storeName}. Our team has your request and will reply by email.</p>
+      <p><strong>Part number:</strong> ${escapeHtml(quote.partNumber || "Not provided")}<br><strong>Quantity:</strong> ${quote.quantity ?? "Not provided"}${
+        quote.targetPrice != null ? `<br><strong>Target price:</strong> ${formatCurrency(quote.targetPrice)}` : ""
+      }</p>
+      <p>To add anything, reply to this email or write to <a href="mailto:${rfqEmail}" style="color:#0066ff">${rfqEmail}</a>.</p>
     </div>
   </div>`;
-
   try {
-    // 1. Send Alert to Admin / RFQ Mailbox
-    await transport.sendMail({
-      from: isPl ? `"${storeName} RFQ" <${cfg.user}>` : `"Server Embassy RFQ" <${seRfqEmail()}>`,
-      to: adminRecipients,
-      replyTo: `"${quote.name}" <${quote.email}>`,
-      subject: `🚨 [New Quote / RFQ] ${quote.partNumber ? `${quote.partNumber} (Qty: ${quote.quantity ?? 1})` : "Hardware RFQ"} - ${quote.name}`,
-      html: adminHtml,
-    });
-
-    // 2. Send Acknowledgment to Customer
-    await transport.sendMail({
-      from: isPl ? `"${storeName} Procurement" <${cfg.user}>` : `"Server Embassy RFQ" <${seRfqEmail()}>`,
+    await sendPowerlineMail({
+      fromName: storeName,
       to: quote.email,
-      replyTo: replyToCustomer,
-      subject: isPl ? `We've received your quote request - ${storeName}` : renderRfqReceivedEmail(quote, product).subject,
+      replyTo: rfqEmail,
+      subject: `We received your ${kind} - ${storeName}`,
       html: customerHtml,
     });
-
-    console.log(`✅ [Email] Quote alert dispatched for ${quote.email} (Routed to: ${Array.isArray(adminRecipients) ? adminRecipients.join(", ") : adminRecipients})`);
-    return true;
   } catch (err) {
-    console.error("❌ [Email] Failed to send quote alert email:", err);
-    return false;
+    console.error("❌ [Email] Power Line quote confirmation to the customer failed:", err);
   }
+  return sentTo.length > 0;
 }
 
 /**
