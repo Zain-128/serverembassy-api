@@ -31,6 +31,7 @@ import * as fedexService from "../services/fedex.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as documentService from "../services/document.service.js";
 import * as storeMail from "../services/store-mail.service.js";
+import * as powerlineMail from "../services/powerline-mail.service.js";
 import * as reviewService from "../services/review.service.js";
 import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
@@ -1517,5 +1518,74 @@ router.post("/mail/events/:key/test", mailAdmins, validateBody(z.object({ to: z.
     next(e);
   }
 });
+
+// ── Email settings (Power Line) ─────────────────────────────────────────────
+
+// keepToStore has set this header to the account's own store.
+router.use("/powerline-mail", mailAdmins, (req, _res, next) =>
+  next(req.headers["x-store-origin"] === "powerline" ? undefined : new AppError(403, "This section belongs to Power Line")),
+);
+
+router.get("/powerline-mail", async (_req, res, next) => {
+  try {
+    const [accounts, routes] = await Promise.all([powerlineMail.listAccounts(), powerlineMail.getRoutes()]);
+    res.json({ accounts, routes });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.put(
+  "/powerline-mail/accounts",
+  validateBody(
+    z.object({
+      email: z.string().trim().email().max(200),
+      fromName: z.string().max(120).optional(),
+      username: z.string().max(200).optional(),
+      password: z.string().max(300).nullable().optional(),
+      host: z.string().max(200).optional(),
+      port: z.coerce.number().int().min(1).max(65535).optional(),
+    }),
+  ),
+  async (req, res, next) => {
+    try {
+      res.json(await powerlineMail.saveAccount(req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.delete("/powerline-mail/accounts/:email", async (req, res, next) => {
+  try {
+    res.json(await powerlineMail.deleteAccount(String(req.params.email)));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post(
+  "/powerline-mail/accounts/test",
+  validateBody(z.object({ email: z.string().email(), to: z.string().email().optional().or(z.literal("")) })),
+  async (req, res, next) => {
+    try {
+      res.json(await powerlineMail.testAccount(req.body.email, req.body.to || undefined));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.put(
+  "/powerline-mail/routes/:key",
+  validateBody(z.object({ fromEmail: z.string().max(200), to: z.array(z.string().max(200)).max(20) })),
+  async (req, res, next) => {
+    try {
+      res.json(await powerlineMail.saveRoute(String(req.params.key), req.body));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
 
 export default router;

@@ -35,39 +35,6 @@ function getTransporter(): Transporter | null {
   return transporter;
 }
 
-let powerlineTransporter: Transporter | null = null;
-
-/**
- * Sends a Power Line email from its own mailbox when POWERLINE_SMTP_USER / POWERLINE_SMTP_PASS are set
- * (Hostinger by default), so the sender's domain matches the store. Without them, or if that login
- * fails, it goes out through the main login.
- */
-async function sendPowerlineMail(msg: { fromName: string; to: string; replyTo?: string; subject: string; html: string }) {
-  const { fromName, ...mail } = msg;
-  const user = (process.env.POWERLINE_SMTP_USER || "").trim();
-  const pass = process.env.POWERLINE_SMTP_PASS || "";
-  if (user && pass) {
-    const port = Number(process.env.POWERLINE_SMTP_PORT || 465);
-    powerlineTransporter ??= nodemailer.createTransport({
-      host: process.env.POWERLINE_SMTP_HOST || "smtp.hostinger.com",
-      port,
-      secure: port === 465,
-      auth: { user, pass },
-    });
-    try {
-      return await powerlineTransporter.sendMail({ ...mail, from: { name: fromName, address: user } });
-    } catch (err) {
-      console.error("❌ [Email] Power Line mailbox could not send, using the main login:", (err as Error).message);
-    }
-  }
-  const main = getTransporter();
-  if (!main) throw new Error("No SMTP login is set up");
-  return main.sendMail({ ...mail, from: { name: fromName, address: getSmtpConfig().user } });
-}
-
-/** Subjects are one line: form input must not break them up. */
-const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
-
 export function isPowerlineStore(store?: string, type?: string): boolean {
   const s = `${store || ""} ${type || ""}`.toLowerCase();
   if (s.includes("server") || s.includes("embassy") || s.includes("lucky") || s.includes("scoop")) {
@@ -149,21 +116,14 @@ export async function sendQuoteAlert(quote: {
 const QUOTE_KIND_LABEL: Record<string, string> = { rfq: "quote request", rma: "return (RMA) request", b2b: "B2B / procurement request" };
 
 /**
- * Power Line: the alert with every field of the form goes to the RFQ (or RMA) mailbox, the info mailbox and the
- * shared notify address, one email each so a problem with one does not stop the others. Then the
- * customer gets a confirmation. Whether the alert went out is saved on the quote for the admin.
+ * Power Line: the alert with every field of the form goes to the addresses chosen in its admin
+ * (Email settings), then the customer gets a confirmation. Whether the alert went out is saved on the quote for the admin.
  */
 async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>[0]) {
+  const { alertTeam, routeFor, sendPowerlineMail } = await import("./powerline-mail.service.js");
   const storeName = "Power Line Devices";
-  // Returns have their own mailbox; every other request goes to the RFQ mailbox.
-  const deskEmail =
-    quote.kind === "rma"
-      ? process.env.POWERLINE_RMA_EMAIL || "rma@powerlinedevices.com"
-      : process.env.POWERLINE_RFQ_EMAIL || "rfq@powerlinedevices.com";
-  const infoEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
-  const recipients = [
-    ...new Map([deskEmail, infoEmail, getSmtpConfig().notifyEmail].filter(Boolean).map((e) => [e.toLowerCase(), e])).values(),
-  ];
+  const mailKind = quote.kind === "rma" ? "returns" : "quotes";
+  const deskEmail = (await routeFor(mailKind)).fromEmail;
   const kind = QUOTE_KIND_LABEL[quote.kind || "rfq"] ?? QUOTE_KIND_LABEL.rfq;
   const received = new Date(quote.createdAt || Date.now()).toLocaleString("en-US", {
     dateStyle: "medium",
@@ -198,22 +158,11 @@ async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>
   </div>`;
   const about = quote.partNumber ? `${quote.partNumber}${quote.quantity != null ? `, qty ${quote.quantity}` : ""}` : "website inquiry";
 
-  const results = await Promise.allSettled(
-    recipients.map((to) =>
-      sendPowerlineMail({
-        fromName: storeName,
-        to,
-        replyTo: quote.email,
-        subject: oneLine(`New ${kind}: ${about} - ${quote.name}`),
-        html: adminHtml,
-      }),
-    ),
-  );
-  const sentTo = recipients.filter((_, i) => results[i].status === "fulfilled");
-  results.forEach((res, i) => {
-    if (res.status === "rejected") console.error(`❌ [Email] Power Line quote alert to ${recipients[i]} failed:`, res.reason);
+  const sentTo = await alertTeam(mailKind, {
+    replyTo: quote.email,
+    subject: `New ${kind}: ${about} - ${quote.name}`,
+    html: adminHtml,
   });
-  if (sentTo.length) console.log(`✅ [Email] Power Line quote alert sent to ${sentTo.join(", ")}`);
   if (quote._id) {
     await Quote.updateOne({ _id: quote._id }, { $set: { alertSentTo: sentTo, alertAt: new Date() } }).catch((err) =>
       console.error("❌ [Email] Could not save the quote alert result:", err),
@@ -233,8 +182,7 @@ async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>
     </div>
   </div>`;
   try {
-    await sendPowerlineMail({
-      fromName: storeName,
+    await sendPowerlineMail(mailKind, {
       to: quote.email,
       replyTo: deskEmail,
       subject: `We received your ${kind} - ${storeName}`,
@@ -248,7 +196,7 @@ async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>
 
 /**
  * Send Admin Alert & Customer Receipt on New Order
- * Power Line Devices orders are routed strictly to: info@powerlinedevices.com
+ * Power Line Devices: sender and recipients come from its admin email settings.
  */
 export async function sendOrderAlert(order: {
   orderNumber: string;
@@ -276,7 +224,6 @@ export async function sendOrderAlert(order: {
   }>;
   placedAt?: Date;
 }) {
-  const cfg = getSmtpConfig();
   const transport = getTransporter();
   if (!transport) {
     console.warn("⚠️ [Email] SMTP not configured. Skipping order alert email.");
@@ -286,12 +233,9 @@ export async function sendOrderAlert(order: {
   const isPl = isPowerlineStore(order.store, order.type);
   const storeName = getStoreTitle(order.store, order.type);
 
-  // Dedicated Power Line Orders mailbox
-  const plOrdersEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
-  const adminRecipients = isPl
-    ? Array.from(new Set([plOrdersEmail, cfg.notifyEmail].filter(Boolean)))
-    : Array.from(new Set([seOrdersEmail(), cfg.notifyEmail].filter(Boolean)));
-  const replyToCustomer = isPl ? plOrdersEmail : seOrdersEmail();
+  // Both stores: sender and recipients come from the admin email settings.
+  const plMail = await import("./powerline-mail.service.js");
+  const replyToCustomer = isPl ? (await plMail.routeFor("orders")).fromEmail : seOrdersEmail();
 
   const itemsRows = (order.items || [])
     .map(
@@ -376,7 +320,7 @@ export async function sendOrderAlert(order: {
       }
 
       <div style="font-size: 12px; color: #94a3b8; text-align: center; border-top: 1px solid #f1f5f9; padding-top: 14px;">
-        Order alert delivered to ${isPl ? plOrdersEmail : cfg.notifyEmail}
+        Order alert from ${storeName}
       </div>
     </div>
   </div>`;
@@ -386,7 +330,7 @@ export async function sendOrderAlert(order: {
     return (await import("./store-mail.service.js")).sendOrderEmails(order, adminHtml);
   }
 
-  const customerHtml = isPl ? `
+  const customerHtml = `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
     <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
       <h2 style="margin: 0; font-size: 22px; font-weight: 700;">Order Confirmation</h2>
@@ -448,40 +392,30 @@ export async function sendOrderAlert(order: {
     <div style="background: #f8fafc; padding: 14px 32px; font-size: 12px; color: #94a3b8; border-top: 1px solid #e2e8f0;">
       © ${new Date().getFullYear()} ${storeName}. All rights reserved.
     </div>
-  </div>` : renderOrderConfirmationEmail(order).html;
+  </div>`;
 
+  const sentTo = await plMail.alertTeam("orders", {
+    replyTo: order.email,
+    subject: `New order #${order.orderNumber}: ${formatCurrency(order.total)} from ${customerName}`,
+    html: adminHtml,
+  });
   try {
-    // 1. Send Alert to Operations / Orders Mailbox
-    await transport.sendMail({
-      from: isPl ? `"${storeName} Orders" <${cfg.user}>` : `"Server Embassy Orders" <${seOrdersEmail()}>`,
-      to: adminRecipients,
-      replyTo: `"${customerName}" <${order.email}>`,
-      subject: `📦 [New Order #${order.orderNumber}] ${formatCurrency(order.total)} from ${customerName}`,
-      html: adminHtml,
-    });
-
-    // 2. Send Receipt to Customer
-    await transport.sendMail({
-      from: isPl ? `"${storeName}" <${cfg.user}>` : `"Server Embassy" <${seOrdersEmail()}>`,
+    await plMail.sendPowerlineMail("orders", {
       to: order.email,
       replyTo: replyToCustomer,
-      subject: isPl ? `Order Confirmation #${order.orderNumber} - ${storeName}` : renderOrderConfirmationEmail(order).subject,
+      subject: `Order Confirmation #${order.orderNumber} - ${storeName}`,
       html: customerHtml,
     });
-
-    console.log(`✅ [Email] Order notifications sent for #${order.orderNumber} to ${order.email} (Routed to: ${Array.isArray(adminRecipients) ? adminRecipients.join(", ") : adminRecipients})`);
-    return true;
+    console.log(`✅ [Email] Order confirmation sent for #${order.orderNumber}`);
   } catch (err) {
-    console.error(`❌ [Email] Failed to send order notification for #${order.orderNumber}:`, err);
-    return false;
+    console.error(`❌ [Email] Order confirmation failed for #${order.orderNumber}:`, err);
   }
+  return sentTo.length > 0;
 }
 
 /**
  * Send Contact Message Alert
- * Power Line Devices:
- * - Quote/RFQ inquiries routed to: RFQ@powerlinedevices.com
- * - Order/General inquiries routed to: info@powerlinedevices.com
+ * Power Line Devices: sender and recipients come from its admin email settings.
  */
 export async function sendContactAlert(contact: {
   name: string;
@@ -494,53 +428,25 @@ export async function sendContactAlert(contact: {
   if (!isPowerlineStore(contact.store, contact.type)) {
     return (await import("./store-mail.service.js")).sendContactEmails(contact);
   }
-  const cfg = getSmtpConfig();
-  const transport = getTransporter();
-  if (!transport) return false;
-
-  const isPl = isPowerlineStore(contact.store, contact.type);
   const storeName = getStoreTitle(contact.store, contact.type);
-
-  let targetRecipient: string | string[] = cfg.notifyEmail;
-  if (isPl) {
-    const isRfq = /quote|rfq|bulk|pricing|part|volume/i.test(`${contact.subject || ""} ${contact.message || ""}`);
-    const plRfqEmail = process.env.POWERLINE_RFQ_EMAIL || "RFQ@powerlinedevices.com";
-    const plOrdersEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
-    const primary = isRfq ? plRfqEmail : plOrdersEmail;
-    targetRecipient = Array.from(new Set([primary, cfg.notifyEmail].filter(Boolean)));
-  }
-
+  const email = escapeHtml(contact.email);
   const html = `
-  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-    <div style="background: #0f172a; padding: 20px; color: #ffffff;">
-      <h3 style="margin: 0;">New Contact Form Message - ${storeName}</h3>
-    </div>
-    <div style="padding: 24px;">
-      <p><strong>From:</strong> ${contact.name} (<a href="mailto:${contact.email}">${contact.email}</a>)</p>
-      ${contact.subject ? `<p><strong>Subject:</strong> ${contact.subject}</p>` : ""}
-      <div style="margin-top: 16px; padding: 12px; background: #f8fafc; border-radius: 6px; font-size: 14px; line-height: 1.6;">
-        ${contact.message.replace(/\n/g, "<br>")}
-      </div>
-      <div style="margin-top: 20px; font-size: 12px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 10px;">
-        Routed to: ${Array.isArray(targetRecipient) ? targetRecipient.join(", ") : targetRecipient}
-      </div>
+  <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:8px">
+    <div style="background:#0f172a;padding:20px 28px;color:#ffffff"><h2 style="margin:0;font-size:20px">New contact message</h2><p style="margin:4px 0 0;font-size:13px">From the ${storeName} website</p></div>
+    <div style="padding:20px 28px;font-size:14px;line-height:1.6;color:#0f172a">
+      <p><strong>From:</strong> ${escapeHtml(contact.name)} (<a href="mailto:${email}" style="color:#0066ff">${email}</a>)</p>
+      ${contact.subject ? `<p><strong>Subject:</strong> ${escapeHtml(contact.subject)}</p>` : ""}
+      <p>${escapeHtml(contact.message).replace(/\n/g, "<br>")}</p>
+      <p style="font-size:13px;color:#64748b">Reply to this email to answer the customer directly.</p>
     </div>
   </div>`;
-
-  try {
-    await transport.sendMail({
-      from: `"${storeName} Contact" <${cfg.user}>`,
-      to: targetRecipient,
-      replyTo: `"${contact.name}" <${contact.email}>`,
-      subject: `💬 [Contact Form] ${contact.subject || `Message from ${contact.name}`} - ${storeName}`,
-      html,
-    });
-    console.log(`✅ [Email] Contact message routed to ${Array.isArray(targetRecipient) ? targetRecipient.join(", ") : targetRecipient}`);
-    return true;
-  } catch (err) {
-    console.error("❌ [Email] Failed to send contact message email:", err);
-    return false;
-  }
+  const { alertTeam } = await import("./powerline-mail.service.js");
+  const sentTo = await alertTeam("contact", {
+    replyTo: contact.email,
+    subject: `New contact message: ${contact.subject || contact.name} - ${storeName}`,
+    html,
+  });
+  return sentTo.length > 0;
 }
 
 function escapeHtml(s: string): string {
@@ -621,6 +527,8 @@ export type OrderStatusEmailInput = {
   customerName?: string;
   note?: string;
   total?: number;
+  /** Where the customer is told to write; the store's order mailbox when missing. */
+  replyTo?: string;
   shipment?: { carrier: string; service?: string; trackingNumber: string; trackingUrl?: string };
 };
 
@@ -629,23 +537,12 @@ export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promis
   if (!isPowerlineStore(input.store, input.type)) {
     return (await import("./store-mail.service.js")).sendOrderStatus(input);
   }
-  const transport = getTransporter();
-  const rendered = renderOrderStatusEmail(input);
-  if (!rendered || !transport) {
-    if (!transport) console.warn("⚠️ [Email] SMTP not configured. Skipping order status email.");
-    return false;
-  }
-  const cfg = getSmtpConfig();
-  const storeName = getStoreTitle(input.store, input.type);
-  const isPl = isPowerlineStore(input.store, input.type);
+  const { routeFor, sendPowerlineMail } = await import("./powerline-mail.service.js");
+  const replyTo = (await routeFor("orders")).fromEmail;
+  const rendered = renderOrderStatusEmail({ ...input, replyTo });
+  if (!rendered) return false;
   try {
-    await transport.sendMail({
-      from: isPl ? `"${storeName}" <${cfg.user}>` : `"Server Embassy" <${seOrdersEmail()}>`,
-      to: input.email,
-      replyTo: isPl ? cfg.notifyEmail : seOrdersEmail(),
-      subject: rendered.subject,
-      html: rendered.html,
-    });
+    await sendPowerlineMail("orders", { to: input.email, replyTo, subject: rendered.subject, html: rendered.html });
     console.log(`✅ [Email] Status "${input.status}" email sent for #${input.orderNumber}`);
     return true;
   } catch (err) {
@@ -661,7 +558,7 @@ export function renderOrderStatusEmail(input: OrderStatusEmailInput, text: MailT
   const cfg = getSmtpConfig();
   const storeName = getStoreTitle(input.store, input.type);
   const site = storeOrigin(isPowerlineStore(input.store, input.type) ? "powerline" : "serverembassy");
-  const replyTo = isPowerlineStore(input.store, input.type) ? cfg.notifyEmail : seOrdersEmail();
+  const replyTo = input.replyTo || (isPowerlineStore(input.store, input.type) ? cfg.notifyEmail : seOrdersEmail());
   const style = STATUS_EMAIL_STYLE[input.status] ?? { accent: "#142238", kicker: input.statusLabel };
   const name = escapeHtml(input.customerName?.trim() || "there");
   const s = input.shipment;
