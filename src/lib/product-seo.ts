@@ -68,3 +68,28 @@ export function defaultMetaDescription(p: SeoSource): string {
   }
   return `${clip(`Buy the ${name || code}`, 160 - factLine.length - 2)}….${factLine}`.slice(0, 160);
 }
+
+type SummarySource = SeoSource & {
+  description?: unknown;
+  brand?: unknown;
+  category?: unknown;
+  weightLbs?: unknown;
+};
+
+/** The product's own description, or, when that only repeats the title, its known facts as sentences. */
+export function productSummary(p: SummarySource): string {
+  const clean = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const nameOf = (v: unknown) => clean(v && typeof v === "object" ? (v as { name?: unknown }).name : v);
+  const title = clean(p.title);
+  const own = clean(p.description);
+  if (own && own.toLowerCase() !== title.toLowerCase()) return String(p.description);
+  const weight = Number(p.weightLbs);
+  const facts: Array<[string, string]> = [
+    ["Brand", nameOf(p.brand)],
+    ["Part number", clean(p.mpn)],
+    ["Condition", CONDITION_LABEL[String(p.condition)] ?? ""],
+    ["Category", nameOf(p.category)],
+    ["Shipping weight", weight > 0 ? `${weight} lb` : ""],
+  ];
+  return [title, ...facts.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`)].filter(Boolean).join(". ") + ".";
+}

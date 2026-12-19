@@ -107,6 +107,10 @@ export async function createOrder(input: CheckoutInput) {
   ) {
     throw new AppError(400, "Server Embassy accepts card or ACH bank payments only.");
   }
+  const shipCountry = String(input.shippingAddress?.country ?? "US").trim().toUpperCase();
+  if (storeType === "serverembassy" && !["", "US", "USA", "UNITED STATES"].includes(shipCountry)) {
+    throw new AppError(400, "We ship within the USA only.");
+  }
 
   // Enforce payment methods for enterprise hardware
   if (input.paymentMethod === "cod" && storeType !== "luckygirl") {

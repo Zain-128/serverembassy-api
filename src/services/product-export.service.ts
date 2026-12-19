@@ -2,7 +2,7 @@ import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { isServerEmbassy } from "./se-pricing.service.js";
-import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
+import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl } from "../lib/product-seo.js";
 
 /**
  * Product CSV export in the same Google Shopping layout the admin bulk import
@@ -237,7 +237,9 @@ export async function exportProductsCsv(
     if (layout === "google") {
       row.price = money(onSale ? compare : price);
       row.sale_price = onSale ? money(price) : "";
-      row.description = String(p.detailDescription || "").trim() || p.description || p.title;
+      row.description =
+        String(p.detailDescription || "").trim() ||
+        productSummary({ ...p, brand: brandName.get(String(p.brandId)), category: catById.get(String(p.categoryId))?.name } as Parameters<typeof productSummary>[0]);
       // Google wants the unit with the weight.
       row.shipping_weight = p.weightLbs != null ? `${p.weightLbs} lb` : "";
     }
