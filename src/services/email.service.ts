@@ -149,16 +149,20 @@ export async function sendQuoteAlert(quote: {
 const QUOTE_KIND_LABEL: Record<string, string> = { rfq: "quote request", rma: "return (RMA) request", b2b: "B2B / procurement request" };
 
 /**
- * Power Line: the alert with every field of the form goes to the RFQ mailbox, the info mailbox and the
+ * Power Line: the alert with every field of the form goes to the RFQ (or RMA) mailbox, the info mailbox and the
  * shared notify address, one email each so a problem with one does not stop the others. Then the
  * customer gets a confirmation. Whether the alert went out is saved on the quote for the admin.
  */
 async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>[0]) {
   const storeName = "Power Line Devices";
-  const rfqEmail = process.env.POWERLINE_RFQ_EMAIL || "RFQ@powerlinedevices.com";
+  // Returns have their own mailbox; every other request goes to the RFQ mailbox.
+  const deskEmail =
+    quote.kind === "rma"
+      ? process.env.POWERLINE_RMA_EMAIL || "rma@powerlinedevices.com"
+      : process.env.POWERLINE_RFQ_EMAIL || "rfq@powerlinedevices.com";
   const infoEmail = process.env.POWERLINE_ORDERS_EMAIL || "info@powerlinedevices.com";
   const recipients = [
-    ...new Map([rfqEmail, infoEmail, getSmtpConfig().notifyEmail].filter(Boolean).map((e) => [e.toLowerCase(), e])).values(),
+    ...new Map([deskEmail, infoEmail, getSmtpConfig().notifyEmail].filter(Boolean).map((e) => [e.toLowerCase(), e])).values(),
   ];
   const kind = QUOTE_KIND_LABEL[quote.kind || "rfq"] ?? QUOTE_KIND_LABEL.rfq;
   const received = new Date(quote.createdAt || Date.now()).toLocaleString("en-US", {
@@ -225,14 +229,14 @@ async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>
       <p><strong>Part number:</strong> ${escapeHtml(quote.partNumber || "Not provided")}<br><strong>Quantity:</strong> ${quote.quantity ?? "Not provided"}${
         quote.targetPrice != null ? `<br><strong>Target price:</strong> ${formatCurrency(quote.targetPrice)}` : ""
       }</p>
-      <p>To add anything, reply to this email or write to <a href="mailto:${rfqEmail}" style="color:#0066ff">${rfqEmail}</a>.</p>
+      <p>To add anything, reply to this email or write to <a href="mailto:${deskEmail}" style="color:#0066ff">${deskEmail}</a>.</p>
     </div>
   </div>`;
   try {
     await sendPowerlineMail({
       fromName: storeName,
       to: quote.email,
-      replyTo: rfqEmail,
+      replyTo: deskEmail,
       subject: `We received your ${kind} - ${storeName}`,
       html: customerHtml,
     });
