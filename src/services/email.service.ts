@@ -35,6 +35,9 @@ function getTransporter(): Transporter | null {
   return transporter;
 }
 
+/** Set when the admin previews or tests a wording: the email is built into `mail` instead of being sent. */
+export type PowerlineSample = { key: string; draft: { subject?: string; heading?: string; body?: string }; mail?: { subject: string; html: string } };
+
 export function isPowerlineStore(store?: string, type?: string): boolean {
   const s = `${store || ""} ${type || ""}`.toLowerCase();
   if (s.includes("server") || s.includes("embassy") || s.includes("lucky") || s.includes("scoop")) {
@@ -105,12 +108,12 @@ export async function sendQuoteAlert(quote: {
   type?: string;
   createdAt?: Date;
   kind?: string;
-}) {
+}, sample?: PowerlineSample) {
   // Server Embassy: sender, recipients and wording come from the admin email settings.
   if (!isPowerlineStore(quote.store, quote.type)) {
     return (await import("./store-mail.service.js")).sendQuoteEmails(quote);
   }
-  return sendPowerlineQuoteEmails(quote);
+  return sendPowerlineQuoteEmails(quote, sample);
 }
 
 const QUOTE_KIND_LABEL: Record<string, string> = { rfq: "quote request", rma: "return (RMA) request", b2b: "B2B / procurement request" };
@@ -119,8 +122,8 @@ const QUOTE_KIND_LABEL: Record<string, string> = { rfq: "quote request", rma: "r
  * Power Line: the alert with every field of the form goes to the addresses chosen in its admin
  * (Email settings), then the customer gets a confirmation. Whether the alert went out is saved on the quote for the admin.
  */
-async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>[0]) {
-  const { alertTeam, routeFor, sendPowerlineMail } = await import("./powerline-mail.service.js");
+async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>[0], sample?: PowerlineSample) {
+  const { alertTeam, routeFor, sendPowerlineMail, textFor } = await import("./powerline-mail.service.js");
   const storeName = "Power Line Devices";
   const mailKind = quote.kind === "rma" ? "returns" : "quotes";
   const deskEmail = (await routeFor(mailKind)).fromEmail;
@@ -157,35 +160,47 @@ async function sendPowerlineQuoteEmails(quote: Parameters<typeof sendQuoteAlert>
     </div>
   </div>`;
   const about = quote.partNumber ? `${quote.partNumber}${quote.quantity != null ? `, qty ${quote.quantity}` : ""}` : "website inquiry";
-
-  const sentTo = await alertTeam(mailKind, {
-    replyTo: quote.email,
-    subject: `New ${kind}: ${about} - ${quote.name}`,
-    html: adminHtml,
-  });
-  if (quote._id) {
-    await Quote.updateOne({ _id: quote._id }, { $set: { alertSentTo: sentTo, alertAt: new Date() } }).catch((err) =>
-      console.error("❌ [Email] Could not save the quote alert result:", err),
-    );
-  }
+  const vars = {
+    name: quote.name,
+    firstName: quote.name.trim().split(/\s+/)[0],
+    email: quote.email,
+    company: quote.company,
+    partNumber: quote.partNumber,
+    quantity: quote.quantity,
+    requestType: kind,
+    summary: about,
+  };
+  const alertText = await textFor(`${mailKind}_alert`, vars, sample);
+  const text = await textFor(`${mailKind}_confirmation`, vars, sample);
 
   const customerHtml = `
   <div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:8px">
-    <div style="background:#0066ff;padding:20px 28px;color:#ffffff"><h2 style="margin:0;font-size:20px">We received your ${kind}</h2></div>
+    <div style="background:#0066ff;padding:20px 28px;color:#ffffff"><h2 style="margin:0;font-size:20px">${escapeHtml(text.heading)}</h2></div>
     <div style="padding:20px 28px;font-size:14px;line-height:1.6;color:#475569">
-      <p>Dear ${escapeHtml(quote.name)},</p>
-      <p>Thank you for contacting ${storeName}. Our team has your request and will reply by email.</p>
+      ${textToHtml(text.body, "margin:0 0 14px")}
       <p><strong>Part number:</strong> ${escapeHtml(quote.partNumber || "Not provided")}<br><strong>Quantity:</strong> ${quote.quantity ?? "Not provided"}${
         quote.targetPrice != null ? `<br><strong>Target price:</strong> ${formatCurrency(quote.targetPrice)}` : ""
       }</p>
       <p>To add anything, reply to this email or write to <a href="mailto:${deskEmail}" style="color:#0066ff">${deskEmail}</a>.</p>
     </div>
   </div>`;
+  if (sample) {
+    sample.mail = sample.key.endsWith("_alert") ? { subject: alertText.subject, html: adminHtml } : { subject: text.subject, html: customerHtml };
+    return true;
+  }
+
+  const sentTo = await alertTeam(mailKind, { replyTo: quote.email, subject: alertText.subject, html: adminHtml });
+  if (quote._id) {
+    await Quote.updateOne({ _id: quote._id }, { $set: { alertSentTo: sentTo, alertAt: new Date() } }).catch((err) =>
+      console.error("❌ [Email] Could not save the quote alert result:", err),
+    );
+  }
+
   try {
     await sendPowerlineMail(mailKind, {
       to: quote.email,
       replyTo: deskEmail,
-      subject: `We received your ${kind} - ${storeName}`,
+      subject: text.subject,
       html: customerHtml,
     });
   } catch (err) {
@@ -223,7 +238,7 @@ export async function sendOrderAlert(order: {
     selectedOption?: string;
   }>;
   placedAt?: Date;
-}) {
+}, sample?: PowerlineSample) {
   const transport = getTransporter();
   if (!transport) {
     console.warn("⚠️ [Email] SMTP not configured. Skipping order alert email.");
@@ -330,17 +345,24 @@ export async function sendOrderAlert(order: {
     return (await import("./store-mail.service.js")).sendOrderEmails(order, adminHtml);
   }
 
+  const vars = {
+    name: customerName,
+    firstName: shipping.firstName || customerName,
+    email: order.email,
+    orderNumber: order.orderNumber,
+    total: formatCurrency(order.total),
+  };
+  const alertText = await plMail.textFor("orders_alert", vars, sample);
+  const text = await plMail.textFor("orders_confirmation", vars, sample);
+
   const customerHtml = `
   <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 640px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
     <div style="background: #0066ff; padding: 24px 32px; color: #ffffff;">
-      <h2 style="margin: 0; font-size: 22px; font-weight: 700;">Order Confirmation</h2>
-      <p style="margin: 4px 0 0; font-size: 14px; opacity: 0.9;">Thank you for your order #${order.orderNumber}</p>
+      <h2 style="margin: 0; font-size: 22px; font-weight: 700;">${escapeHtml(text.heading)}</h2>
+      <p style="margin: 4px 0 0; font-size: 14px; opacity: 0.9;">Order #${order.orderNumber}</p>
     </div>
     <div style="padding: 28px 32px;">
-      <p style="font-size: 15px; color: #334155; line-height: 1.6; margin: 0 0 18px;">Hello ${customerName},</p>
-      <p style="font-size: 14px; color: #475569; line-height: 1.6; margin: 0 0 24px;">
-        We have received your order on <strong>${storeName}</strong> and our warehouse team is preparing your hardware for inspection and dispatch.
-      </p>
+      ${textToHtml(text.body, "font-size:14px;color:#475569;line-height:1.6;margin:0 0 18px")}
 
       <table style="width: 100%; border-collapse: collapse; margin-bottom: 20px;">
         <thead>
@@ -394,16 +416,16 @@ export async function sendOrderAlert(order: {
     </div>
   </div>`;
 
-  const sentTo = await plMail.alertTeam("orders", {
-    replyTo: order.email,
-    subject: `New order #${order.orderNumber}: ${formatCurrency(order.total)} from ${customerName}`,
-    html: adminHtml,
-  });
+  if (sample) {
+    sample.mail = sample.key === "orders_alert" ? { subject: alertText.subject, html: adminHtml } : { subject: text.subject, html: customerHtml };
+    return true;
+  }
+  const sentTo = await plMail.alertTeam("orders", { replyTo: order.email, subject: alertText.subject, html: adminHtml });
   try {
     await plMail.sendPowerlineMail("orders", {
       to: order.email,
       replyTo: replyToCustomer,
-      subject: `Order Confirmation #${order.orderNumber} - ${storeName}`,
+      subject: text.subject,
       html: customerHtml,
     });
     console.log(`✅ [Email] Order confirmation sent for #${order.orderNumber}`);
@@ -424,7 +446,7 @@ export async function sendContactAlert(contact: {
   message: string;
   store?: string;
   type?: string;
-}) {
+}, sample?: PowerlineSample) {
   if (!isPowerlineStore(contact.store, contact.type)) {
     return (await import("./store-mail.service.js")).sendContactEmails(contact);
   }
@@ -440,12 +462,17 @@ export async function sendContactAlert(contact: {
       <p style="font-size:13px;color:#64748b">Reply to this email to answer the customer directly.</p>
     </div>
   </div>`;
-  const { alertTeam } = await import("./powerline-mail.service.js");
-  const sentTo = await alertTeam("contact", {
-    replyTo: contact.email,
-    subject: `New contact message: ${contact.subject || contact.name} - ${storeName}`,
-    html,
-  });
+  const { alertTeam, textFor } = await import("./powerline-mail.service.js");
+  const { subject } = await textFor(
+    "contact_alert",
+    { name: contact.name, email: contact.email, subject: contact.subject || `Message from ${contact.name}` },
+    sample,
+  );
+  if (sample) {
+    sample.mail = { subject, html };
+    return true;
+  }
+  const sentTo = await alertTeam("contact", { replyTo: contact.email, subject, html });
   return sentTo.length > 0;
 }
 
@@ -533,14 +560,34 @@ export type OrderStatusEmailInput = {
 };
 
 /** Customer email for an order status change, with tracking details when there's a shipment. */
-export async function sendOrderStatusEmail(input: OrderStatusEmailInput): Promise<boolean> {
+export async function sendOrderStatusEmail(input: OrderStatusEmailInput, sample?: PowerlineSample): Promise<boolean> {
   if (!isPowerlineStore(input.store, input.type)) {
     return (await import("./store-mail.service.js")).sendOrderStatus(input);
   }
-  const { routeFor, sendPowerlineMail } = await import("./powerline-mail.service.js");
+  const copy = STATUS_EMAIL_COPY[input.status];
+  if (!copy) return false;
+  const { routeFor, sendPowerlineMail, textFor } = await import("./powerline-mail.service.js");
   const replyTo = (await routeFor("orders")).fromEmail;
-  const rendered = renderOrderStatusEmail({ ...input, replyTo });
+  const name = input.customerName?.trim() || "there";
+  const text = await textFor(
+    "orders_status",
+    {
+      name,
+      firstName: name.split(/\s+/)[0],
+      orderNumber: input.orderNumber,
+      status: input.statusLabel,
+      statusSubject: copy.subject,
+      statusHeading: copy.heading,
+      statusMessage: statusMessageFor(input.status),
+    },
+    sample,
+  );
+  const rendered = renderOrderStatusEmail({ ...input, replyTo }, text);
   if (!rendered) return false;
+  if (sample) {
+    sample.mail = rendered;
+    return true;
+  }
   try {
     await sendPowerlineMail("orders", { to: input.email, replyTo, subject: rendered.subject, html: rendered.html });
     console.log(`✅ [Email] Status "${input.status}" email sent for #${input.orderNumber}`);

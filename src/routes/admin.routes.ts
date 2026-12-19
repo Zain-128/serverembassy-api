@@ -1549,8 +1549,8 @@ router.use("/powerline-mail", mailAdmins, (req, _res, next) =>
 
 router.get("/powerline-mail", async (_req, res, next) => {
   try {
-    const [accounts, routes] = await Promise.all([powerlineMail.listAccounts(), powerlineMail.getRoutes()]);
-    res.json({ accounts, routes });
+    const [accounts, routes, texts] = await Promise.all([powerlineMail.listAccounts(), powerlineMail.getRoutes(), powerlineMail.getTexts()]);
+    res.json({ accounts, routes, texts });
   } catch (e) {
     next(e);
   }
@@ -1608,5 +1608,32 @@ router.put(
     }
   },
 );
+
+const mailWording = z.object({ subject: z.string().max(300), heading: z.string().max(300), body: z.string().max(5000) });
+
+router.put("/powerline-mail/texts/:key", validateBody(mailWording), async (req, res, next) => {
+  try {
+    res.json(await powerlineMail.saveText(String(req.params.key), req.body));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/powerline-mail/texts/:key/preview", validateBody(mailWording), async (req, res, next) => {
+  try {
+    res.json(await powerlineMail.previewText(String(req.params.key), req.body));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/powerline-mail/texts/:key/test", validateBody(mailWording.extend({ to: z.string().email() })), async (req, res, next) => {
+  try {
+    const { to, ...draft } = req.body;
+    res.json(await powerlineMail.testText(String(req.params.key), draft, to));
+  } catch (e) {
+    next(e);
+  }
+});
 
 export default router;
