@@ -174,14 +174,15 @@ async function freeValue(field: "sku" | "slug", base: string, store: string) {
   return candidate;
 }
 
-async function freeSlugFor(model: typeof Brand | typeof Category, base: string) {
+async function freeSlugFor(model: typeof Brand | typeof Category, base: string, store: string) {
   let candidate = base || "item";
-  for (let i = 2; await model.exists({ slug: candidate }); i++) candidate = `${base || "item"}-${i}`;
+  for (let i = 2; await model.exists({ store, slug: candidate }); i++) candidate = `${base || "item"}-${i}`;
   return candidate;
 }
 
-/** Brand by name (case-insensitive), created when missing. */
+/** The store's brand by name (case-insensitive), created when missing. */
 class BrandResolver {
+  constructor(private store: string) {}
   private cache = new Map<string, Types.ObjectId>();
   async resolve(name: string) {
     const n = clean(name);
@@ -189,8 +190,8 @@ class BrandResolver {
     const key = n.toLowerCase();
     const hit = this.cache.get(key);
     if (hit) return hit;
-    const found = await Brand.findOne({ name: { $regex: `^${escapeRx(n)}$`, $options: "i" } }).select("_id").lean<{ _id: Types.ObjectId }>();
-    const id = found?._id ?? (await Brand.create({ name: n, slug: await freeSlugFor(Brand, slugify(n)) }))._id;
+    const found = await Brand.findOne({ store: this.store, name: { $regex: `^${escapeRx(n)}$`, $options: "i" } }).select("_id").lean<{ _id: Types.ObjectId }>();
+    const id = found?._id ?? (await Brand.create({ store: this.store, name: n, slug: await freeSlugFor(Brand, slugify(n), this.store) }))._id;
     this.cache.set(key, id);
     return id;
   }
@@ -203,12 +204,13 @@ class BrandResolver {
  * it sits in the tree before a new top-level one is made.
  */
 class CategoryResolver {
+  constructor(private store: string) {}
   private all: Array<{ id: Types.ObjectId; key: string; parentId: string }> | null = null;
   private cache = new Map<string, Types.ObjectId>();
 
   private async load() {
     if (!this.all) {
-      const cats = await Category.find().select("name parentId").lean<Array<{ _id: Types.ObjectId; name: string; parentId?: Types.ObjectId | null }>>();
+      const cats = await Category.find({ store: this.store }).select("name parentId").lean<Array<{ _id: Types.ObjectId; name: string; parentId?: Types.ObjectId | null }>>();
       this.all = cats.map((c) => ({ id: c._id, key: nameKey(c.name), parentId: c.parentId ? String(c.parentId) : "" }));
     }
     return this.all;
@@ -242,8 +244,9 @@ class CategoryResolver {
         id = found.id;
       } else {
         const created = await Category.create({
+          store: this.store,
           name: segment,
-          slug: await freeSlugFor(Category, slugify(segment)),
+          slug: await freeSlugFor(Category, slugify(segment), this.store),
           parentId: parent ? new Types.ObjectId(parent) : null,
         });
         id = created._id as Types.ObjectId;
@@ -372,8 +375,8 @@ function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingP
 export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, storeName: string): Promise<ImportResult> {
   const store = storeKey(storeName);
   const result: ImportResult = { created: 0, updated: 0, skippedExisting: 0, notFound: [], errors: [] };
-  const brands = new BrandResolver();
-  const categories = new CategoryResolver();
+  const brands = new BrandResolver(store);
+  const categories = new CategoryResolver(store);
 
   const keys = [...new Set(rows.map((r) => mpnKey(r.mpn)).filter(Boolean))];
   const existing = await findByMpn(keys, store);
@@ -488,7 +491,7 @@ export type BulkEdit = {
 };
 
 /** Applies the same change to many products. */
-export async function bulkEditProducts(ids: string[], edit: BulkEdit) {
+export async function bulkEditProducts(ids: string[], edit: BulkEdit, store: string) {
   const objectIds = ids.filter((id) => isValidObjectId(id)).map((id) => new Types.ObjectId(id));
   if (!objectIds.length) throw new AppError(400, "No products selected");
   if (edit.price != null && edit.pricePercent != null) throw new AppError(400, "Set a price or a percent change, not both");
@@ -501,7 +504,7 @@ export async function bulkEditProducts(ids: string[], edit: BulkEdit) {
     const v = edit[k];
     if (v === undefined) continue;
     if (!isValidObjectId(v)) throw new AppError(400, `Invalid ${k}`);
-    const exists = await (k === "brandId" ? Brand : Category).exists({ _id: v });
+    const exists = await (k === "brandId" ? Brand : Category).exists({ _id: v, store });
     if (!exists) throw new AppError(400, k === "brandId" ? "Brand not found" : "Category not found");
     set[k] = new Types.ObjectId(v);
   }

@@ -53,7 +53,7 @@ export async function setPricingDefaults(input: { feePercent: number; profitSlab
 export async function categoryMarkups() {
   const [defaults, cats] = await Promise.all([
     getPricingDefaults(),
-    Category.find().select("parentId seFeePercent seProfitPercent").lean(),
+    Category.find({ store: "serverembassy" }).select("parentId seFeePercent seProfitPercent").lean(),
   ]);
   const byId = new Map(cats.map((c) => [String(c._id), c]));
   const pick = (id: string, field: "seFeePercent" | "seProfitPercent") => {

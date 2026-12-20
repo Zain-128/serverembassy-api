@@ -47,17 +47,17 @@ async function main() {
   ];
 
   for (const b of brandData) {
-    await Brand.findOneAndUpdate({ slug: b.slug }, b, { upsert: true });
+    await Brand.findOneAndUpdate({ store: "powerline", slug: b.slug }, b, { upsert: true });
   }
 
   const storage = await Category.findOneAndUpdate(
-    { slug: "storage-devices" },
+    { store: "powerline", slug: "storage-devices" },
     { slug: "storage-devices", name: "Storage Devices", sortOrder: 1 },
     { upsert: true, new: true },
   );
 
   const hdd = await Category.findOneAndUpdate(
-    { slug: "hard-drives" },
+    { store: "powerline", slug: "hard-drives" },
     {
       slug: "hard-drives",
       name: "Hard Drives",
@@ -70,13 +70,13 @@ async function main() {
   );
 
   const serverHdd = await Category.findOneAndUpdate(
-    { slug: "server-hard-drive" },
+    { store: "powerline", slug: "server-hard-drive" },
     { slug: "server-hard-drive", name: "Server Hard Drive", parentId: hdd._id, sortOrder: 3 },
     { upsert: true, new: true },
   );
 
   const switches = await Category.findOneAndUpdate(
-    { slug: "network-switches" },
+    { store: "powerline", slug: "network-switches" },
     {
       slug: "network-switches",
       name: "Network Switches",
@@ -87,14 +87,14 @@ async function main() {
     { upsert: true, new: true },
   );
 
-  const dell = await Brand.findOne({ slug: "dell" });
-  const cisco = await Brand.findOne({ slug: "cisco" });
-  const hpe = await Brand.findOne({ slug: "hpe" });
-  const ibm = await Brand.findOne({ slug: "ibm" });
+  const dell = await Brand.findOne({ store: "powerline", slug: "dell" });
+  const cisco = await Brand.findOne({ store: "powerline", slug: "cisco" });
+  const hpe = await Brand.findOne({ store: "powerline", slug: "hpe" });
+  const ibm = await Brand.findOne({ store: "powerline", slug: "ibm" });
 
   if (dell && cisco) {
     await Product.findOneAndUpdate(
-      { sku: "SG350-10" },
+      { store: "powerline", sku: "SG350-10" },
       {
         sku: "SG350-10",
         slug: "cisco-sg350-10-gigabit-managed-switch",
@@ -121,7 +121,7 @@ async function main() {
     );
 
     await Product.findOneAndUpdate(
-      { sku: "005YPM" },
+      { store: "powerline", sku: "005YPM" },
       {
         sku: "005YPM",
         slug: "005ypm-dell-server-hard-drive",
@@ -147,7 +147,7 @@ async function main() {
     );
 
     await Product.findOneAndUpdate(
-      { sku: "C9300-24T" },
+      { store: "powerline", sku: "C9300-24T" },
       {
         sku: "C9300-24T",
         slug: "cisco-catalyst-9300-24t",
@@ -173,7 +173,7 @@ async function main() {
 
   if (hpe) {
     await Product.findOneAndUpdate(
-      { sku: "P18432-B21" },
+      { store: "powerline", sku: "P18432-B21" },
       {
         sku: "P18432-B21",
         slug: "hpe-1-2tb-sas-hdd",
@@ -192,7 +192,7 @@ async function main() {
 
   if (ibm) {
     await Product.findOneAndUpdate(
-      { sku: "00AJ140" },
+      { store: "powerline", sku: "00AJ140" },
       {
         sku: "00AJ140",
         slug: "ibm-600gb-sas-hdd",
@@ -282,7 +282,7 @@ Once returned items are received and inspected, approved refunds will be process
 To initiate a return or warranty inquiry, please contact customer support at (321) 788-5899 or email info@powerlinedevices.com with your order number and item details.`,
     },
   ]) {
-    await CmsPage.findOneAndUpdate({ slug: page.slug }, page, { upsert: true });
+    await CmsPage.findOneAndUpdate({ store: "powerline", slug: page.slug }, page, { upsert: true });
   }
 
   const coupons = [

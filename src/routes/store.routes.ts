@@ -150,8 +150,7 @@ router.get("/products/:slug", async (req, res, next) => {
 
 router.get("/categories", async (req, res, next) => {
   try {
-    const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json((await catalogService.getCategoryTree(origin)).map((c) => publicCategory(c as Record<string, unknown>)));
+    res.json((await catalogService.getCategoryTree(storeFrom(req))).map((c) => publicCategory(c as Record<string, unknown>)));
   } catch (e) {
     next(e);
   }
@@ -159,8 +158,7 @@ router.get("/categories", async (req, res, next) => {
 
 router.get("/categories/homepage", async (req, res, next) => {
   try {
-    const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json((await catalogService.listCategories(true, origin)).map(publicCategory));
+    res.json((await catalogService.listCategories(storeFrom(req), true)).map(publicCategory));
   } catch (e) {
     next(e);
   }
@@ -168,7 +166,7 @@ router.get("/categories/homepage", async (req, res, next) => {
 
 router.get("/categories/:slug", async (req, res, next) => {
   try {
-    res.json(publicCategory(await catalogService.getCategoryBySlug(req.params.slug)));
+    res.json(publicCategory(await catalogService.getCategoryBySlug(req.params.slug, storeFrom(req))));
   } catch (e) {
     next(e);
   }
@@ -176,8 +174,7 @@ router.get("/categories/:slug", async (req, res, next) => {
 
 router.get("/brands", async (req, res, next) => {
   try {
-    const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json(await catalogService.listBrands(false, origin));
+    res.json(await catalogService.listBrands(storeFrom(req)));
   } catch (e) {
     next(e);
   }
@@ -278,9 +275,9 @@ router.get("/blog/:slug", validateQuery(blogListQuery), async (req, res, next) =
   }
 });
 
-router.get("/pages", async (_req, res, next) => {
+router.get("/pages", async (req, res, next) => {
   try {
-    res.json(await catalogService.listCmsPages(true));
+    res.json(await catalogService.listCmsPages(storeFrom(req), true));
   } catch (e) {
     next(e);
   }
@@ -288,7 +285,7 @@ router.get("/pages", async (_req, res, next) => {
 
 router.get("/pages/:slug", async (req, res, next) => {
   try {
-    res.json(await catalogService.getCmsPageBySlug(req.params.slug));
+    res.json(await catalogService.getCmsPageBySlug(req.params.slug, storeFrom(req)));
   } catch (e) {
     next(e);
   }

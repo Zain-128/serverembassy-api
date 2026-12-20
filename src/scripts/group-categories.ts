@@ -10,6 +10,7 @@
  */
 import "dotenv/config";
 import { connectDb, disconnectDb } from "../lib/db.js";
+import { storeKey } from "../lib/staff-store.js";
 import { Category } from "../models/index.js";
 
 const GROUPS: Array<{ slug: string; name: string; children: string[] }> = [
@@ -81,8 +82,9 @@ const GROUPS: Array<{ slug: string; name: string; children: string[] }> = [
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
+  const store = storeKey(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "serverembassy");
   await connectDb();
-  const all = await Category.find().select("slug name parentId").lean();
+  const all = await Category.find({ store }).select("slug name parentId").lean();
   const bySlug = new Map(all.map((c) => [c.slug as string, c]));
   const missing: string[] = [];
   let created = 0;
@@ -93,7 +95,7 @@ async function main() {
     if (!parent) {
       created++;
       if (!dryRun) {
-        const doc = await Category.create({ slug: group.slug, name: group.name, parentId: null, sortOrder: order });
+        const doc = await Category.create({ store, slug: group.slug, name: group.name, parentId: null, sortOrder: order });
         parent = doc.toObject();
       }
     } else if (!dryRun) {

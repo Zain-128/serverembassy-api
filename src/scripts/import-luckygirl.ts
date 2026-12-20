@@ -22,7 +22,7 @@ async function main() {
 
   // 1. Create Brand: Lucky Girl Scoops
   const brand = await Brand.findOneAndUpdate(
-    { slug: "lucky-girl-scoops" },
+    { store: "luckygirl", slug: "lucky-girl-scoops" },
     {
       slug: "lucky-girl-scoops",
       name: "Lucky Girl Scoops",
@@ -74,7 +74,7 @@ async function main() {
   const catMap = new Map<string, any>();
   for (const c of categoryDefs) {
     const doc = await Category.findOneAndUpdate(
-      { slug: c.slug },
+      { store: "luckygirl", slug: c.slug },
       c,
       { upsert: true, new: true }
     );
