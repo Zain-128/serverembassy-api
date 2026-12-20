@@ -149,6 +149,8 @@ export function withSePrices<T extends Record<string, unknown>>(p: T): T {
   if (!p || typeof p.sePrice !== "number") return p;
   const { sePrice, seCompareAtPrice, ...rest } = p as Record<string, unknown>;
   const out: Record<string, unknown> = { ...rest, price: sePrice, description: productSummary(rest) };
+  // Only Google feed products are our own stock; the rest are ordered from suppliers.
+  if (!rest.gmc) out.stock = 0;
   if (typeof seCompareAtPrice === "number" && seCompareAtPrice > 0) out.compareAtPrice = seCompareAtPrice;
   else delete out.compareAtPrice;
   return out as T;

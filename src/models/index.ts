@@ -467,6 +467,9 @@ export const StaffUser = model("StaffUser", staffUserSchema);
 export const StoreSettings = model("StoreSettings", storeSettingsSchema);
 export const Brand = model("Brand", brandSchema);
 export const Category = model("Category", categorySchema);
+// Catalog pages: newest first, deep pages included.
+productSchema.index({ createdAt: -1, _id: -1 });
+productSchema.index({ categoryId: 1, createdAt: -1, _id: -1 });
 export const Product = model("Product", productSchema);
 export const Banner = model("Banner", bannerSchema);
 export const CmsPage = model("CmsPage", cmsPageSchema);
