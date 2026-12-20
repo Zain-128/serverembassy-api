@@ -5,7 +5,7 @@
 
 const CONDITION_LABEL: Record<string, string> = {
   new: "New",
-  certified_refurbished: "Certified refurbished",
+  certified_refurbished: "Refurbished",
   used: "Used",
 };
 
@@ -62,7 +62,7 @@ export function defaultMetaDescription(p: SeoSource): string {
   const head = `Buy the ${name || code}${bracket}.`;
   const factLine = facts ? ` ${facts}.` : "";
   // Longest version that fits in 160 characters; a very long title is cut instead.
-  for (const tail of [" Tested, in stock and shipped fast across the US.", " Fast US shipping.", ""]) {
+  for (const tail of [" In stock and shipped all over the USA.", " Fast US shipping.", ""]) {
     const text = `${head}${factLine}${tail}`;
     if (text.length <= 160) return text;
   }

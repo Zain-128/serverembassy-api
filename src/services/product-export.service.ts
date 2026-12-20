@@ -123,12 +123,20 @@ async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> 
   return ids;
 }
 
+/** What the Google feed lists. */
+const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", price: { $gt: 0 } };
+
+/** How many products the Google feed lists now; the storefront shows it as its stock count. */
+export async function countGoogleFeedProducts() {
+  return Product.countDocuments(await exportFilter({ store: "serverembassy", gmcOnly: true }));
+}
+
 /** Mongo filter for an export: chosen ids, or every product of the store matching the search and filters. */
 async function exportFilter(opts: ExportOptions) {
   if (opts.ids?.length) return { _id: { $in: cleanIds(opts.ids) } };
   const and: Record<string, unknown>[] = [];
   // Google refuses products without a price ("Call for Price").
-  if (opts.gmcOnly) and.push({ gmc: true, status: "published", price: { $gt: 0 } });
+  if (opts.gmcOnly) and.push(GOOGLE_FEED_PRODUCTS);
   if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
   if (opts.brandSlug) {
     const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();

@@ -7,6 +7,7 @@ import * as couponService from "../services/coupon.service.js";
 import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
+import { countGoogleFeedProducts } from "../services/product-export.service.js";
 import { isServerEmbassy, publicCategory } from "../services/se-pricing.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as reviewService from "../services/review.service.js";
@@ -219,6 +220,14 @@ router.get("/settings", async (req, res, next) => {
       (req.headers.referer as string) ||
       "";
     res.json(await catalogService.getStoreSettings(origin));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.get("/stock-count", async (_req, res, next) => {
+  try {
+    res.json({ count: await countGoogleFeedProducts() });
   } catch (e) {
     next(e);
   }
