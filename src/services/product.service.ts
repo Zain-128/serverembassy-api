@@ -4,7 +4,7 @@ import { AppError, mapDoc } from "../lib/errors.js";
 import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 import { GOOGLE_FEED_PRODUCTS } from "./product-export.service.js";
 import { withMirroredImages } from "./image-mirror.service.js";
-import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
+import { defaultMetaDescription, defaultMetaTitle, defaultSeMetaDescription, productUrl } from "../lib/product-seo.js";
 
 const productPopulate = [
   { path: "brandId", select: "slug name" },
@@ -252,8 +252,16 @@ export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
   return out as T;
 }
 
+/** The admin form sends the generated text back unchanged; kept empty, it goes on following the title. */
+async function dropGeneratedSeMeta(doc: { _id: unknown; seMetaDescription?: string | null; title?: string; mpn?: string; sku?: string; condition?: string }) {
+  if (doc.seMetaDescription && doc.seMetaDescription.trim() === defaultSeMetaDescription(doc)) {
+    await Product.updateOne({ _id: doc._id }, { $set: { seMetaDescription: "" } });
+  }
+}
+
 export async function createProduct(data: Record<string, unknown>) {
   const doc = await Product.create(withSeoDefaults(await withMirroredImages(data)));
+  await dropGeneratedSeMeta(doc);
   await repriceSeProducts({ _id: doc._id });
   const populated = await Product.findById(doc._id).populate(productPopulate);
   return mapProduct(populated)!;
@@ -270,8 +278,14 @@ export async function updateProduct(id: string, data: Record<string, unknown>) {
     patch = { ...patch };
     for (const k of ["metaTitle", "metaDescription"]) if (k in patch && !String(patch[k] ?? "").trim()) patch[k] = filled[k];
   }
+  if (patch.seMetaDescription) {
+    // The text generated from the old title, sent back along with a new one.
+    const before = await Product.findById(id).select("title mpn sku condition").lean();
+    if (before && String(patch.seMetaDescription).trim() === defaultSeMetaDescription(before)) patch = { ...patch, seMetaDescription: "" };
+  }
   const found = await Product.findByIdAndUpdate(id, patch, { new: true });
   if (!found) throw new AppError(404, "Product not found");
+  await dropGeneratedSeMeta(found);
   await repriceSeProducts({ _id: found._id });
   return mapProduct(await Product.findById(found._id).populate(productPopulate));
 }
