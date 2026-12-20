@@ -13,25 +13,20 @@ import {
   type PaginationQuery,
 } from "../lib/paginate.js";
 
-export async function listCategories(publicOnly = false, storeOrigin?: string) {
-  const filter: Record<string, unknown> = publicOnly ? { showOnHomepage: true } : {};
-  if (storeOrigin === "luckygirl") {
-    filter.slug = { $regex: /lucky/i };
-  } else {
-    filter.slug = { $not: { $regex: /lucky/i } };
-  }
+export async function listCategories(store: string, publicOnly = false) {
+  const filter: Record<string, unknown> = publicOnly ? { store, showOnHomepage: true } : { store };
   const docs = await Category.find(filter).sort({ sortOrder: 1, name: 1 });
   return docs.map((d) => mapDoc(d));
 }
 
-export async function listCategoriesPaginated(query: PaginationQuery) {
+export async function listCategoriesPaginated(store: string, query: PaginationQuery) {
   const { page, limit, skip } = paginate(query);
   const [docs, total] = await Promise.all([
-    Category.find()
+    Category.find({ store })
       .sort({ sortOrder: 1, name: 1 })
       .skip(skip)
       .limit(limit),
-    Category.countDocuments(),
+    Category.countDocuments({ store }),
   ]);
   return {
     items: docs.map((d) => mapDoc(d)),
@@ -42,14 +37,8 @@ export async function listCategoriesPaginated(query: PaginationQuery) {
   };
 }
 
-export async function getCategoryTree(storeOrigin?: string) {
-  let query: Record<string, unknown> = {};
-  if (storeOrigin === "luckygirl") {
-    query = { slug: { $regex: /lucky/i } };
-  } else {
-    query = { slug: { $not: { $regex: /lucky/i } } };
-  }
-  const categories = await Category.find(query).sort({ sortOrder: 1, name: 1 }).lean();
+export async function getCategoryTree(store: string) {
+  const categories = await Category.find({ store }).sort({ sortOrder: 1, name: 1 }).lean();
   type Node = (typeof categories)[number] & { children: Node[]; id: string };
   const map = new Map<string, Node>();
 
@@ -69,15 +58,15 @@ export async function getCategoryTree(storeOrigin?: string) {
   return roots;
 }
 
-export async function getCategoryBySlug(slug: string) {
-  const doc = await Category.findOne({ slug });
+export async function getCategoryBySlug(slug: string, store: string) {
+  const doc = await Category.findOne({ store, slug });
   if (!doc) throw new AppError(404, "Category not found");
   return mapDoc(doc);
 }
 
-/** Every category (unpaginated) — the admin needs the full set to render the tree. */
-export async function listAllCategories() {
-  const docs = await Category.find().sort({ sortOrder: 1, name: 1 });
+/** Every category of the store (unpaginated) — the admin needs the full set to render the tree. */
+export async function listAllCategories(store: string) {
+  const docs = await Category.find({ store }).sort({ sortOrder: 1, name: 1 });
   return docs.map((d) => mapDoc(d));
 }
 
@@ -90,7 +79,7 @@ function normalizeParentId(value: unknown): string | null {
  * Ensures `parentId` exists and — when re-parenting an existing category —
  * isn't the category itself or one of its descendants (which would create a cycle).
  */
-async function assertValidParent(parentId: string | null, selfId?: string) {
+async function assertValidParent(store: string, parentId: string | null, selfId?: string) {
   if (!parentId) return;
   if (!isValidObjectId(parentId)) throw new AppError(400, "Parent category not found");
   if (selfId && parentId === selfId) throw new AppError(400, "A category cannot be its own parent");
@@ -100,7 +89,7 @@ async function assertValidParent(parentId: string | null, selfId?: string) {
   while (cursor) {
     if (seen.has(cursor)) break; // pre-existing bad data; stop walking
     seen.add(cursor);
-    const node: { parentId?: unknown } | null = await Category.findById(cursor).select("parentId").lean();
+    const node: { parentId?: unknown } | null = await Category.findOne({ _id: cursor, store }).select("parentId").lean();
     if (!node) {
       if (cursor === parentId) throw new AppError(400, "Parent category not found");
       break;
@@ -113,9 +102,9 @@ async function assertValidParent(parentId: string | null, selfId?: string) {
 }
 
 /** Same-named subcategories under different parents need distinct slugs. */
-async function uniqueCategorySlug(base: string, parentId: string | null, excludeId?: string) {
+async function uniqueCategorySlug(store: string, base: string, parentId: string | null, excludeId?: string) {
   const taken = async (slug: string) =>
-    !!(await Category.exists(excludeId ? { slug, _id: { $ne: excludeId } } : { slug }));
+    !!(await Category.exists(excludeId ? { store, slug, _id: { $ne: excludeId } } : { store, slug }));
   if (!(await taken(base))) return base;
   if (parentId) {
     const parent: { slug?: string } | null = await Category.findById(parentId).select("slug").lean();
@@ -132,34 +121,34 @@ async function uniqueCategorySlug(base: string, parentId: string | null, exclude
   throw new AppError(409, "Could not generate a unique category slug");
 }
 
-export async function createCategory(data: Record<string, unknown>) {
+export async function createCategory(data: Record<string, unknown>, store: string) {
   const parentId = normalizeParentId(data.parentId);
-  await assertValidParent(parentId);
-  const slug = await uniqueCategorySlug(String(data.slug), parentId);
-  const doc = await Category.create({ ...data, parentId, slug });
+  await assertValidParent(store, parentId);
+  const slug = await uniqueCategorySlug(store, String(data.slug), parentId);
+  const doc = await Category.create({ ...data, store, parentId, slug });
   return mapDoc(doc);
 }
 
-export async function updateCategory(id: string, data: Record<string, unknown>) {
+export async function updateCategory(id: string, data: Record<string, unknown>, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Category not found");
   const update = { ...data };
   if ("parentId" in update) {
     update.parentId = normalizeParentId(update.parentId);
-    await assertValidParent(update.parentId as string | null, id);
+    await assertValidParent(store, update.parentId as string | null, id);
   }
   if (typeof update.slug === "string") {
     const parentId =
       "parentId" in update
         ? (update.parentId as string | null)
         : normalizeParentId((await Category.findById(id).select("parentId").lean())?.parentId);
-    update.slug = await uniqueCategorySlug(update.slug, parentId, id);
+    update.slug = await uniqueCategorySlug(store, update.slug, parentId, id);
   }
-  const doc = await Category.findByIdAndUpdate(id, update, { new: true });
+  const doc = await Category.findOneAndUpdate({ _id: id, store }, update, { new: true });
   if (!doc) throw new AppError(404, "Category not found");
   return mapDoc(doc);
 }
 
-export async function deleteCategory(id: string) {
+export async function deleteCategory(id: string, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Category not found");
   const { Product } = await import("../models/index.js");
   const count = await Product.countDocuments({ categoryId: id });
@@ -168,57 +157,33 @@ export async function deleteCategory(id: string) {
   if (children > 0) {
     throw new AppError(400, "Category has subcategories. Move or delete them first.");
   }
-  const result = await Category.findByIdAndDelete(id);
+  const result = await Category.findOneAndDelete({ _id: id, store });
   if (!result) throw new AppError(404, "Category not found");
 }
 
-export async function listBrands(featuredOnly = false, storeOrigin?: string) {
-  const filter: Record<string, unknown> = featuredOnly ? { featured: true } : {};
-  if (storeOrigin === "luckygirl") {
-    filter.slug = { $regex: /lucky/i };
-  } else {
-    filter.slug = { $not: { $regex: /lucky/i } };
-  }
-  const docs = await Brand.find(filter).sort({ sortOrder: 1, name: 1 });
+export async function listBrands(store: string) {
+  const docs = await Brand.find({ store }).sort({ sortOrder: 1, name: 1 });
   return docs.map((d) => mapDoc(d));
 }
 
-export async function listBrandsPaginated(query: PaginationQuery) {
-  const { page, limit, skip } = paginate(query);
-  const [docs, total] = await Promise.all([
-    Brand.find()
-      .sort({ sortOrder: 1, name: 1 })
-      .skip(skip)
-      .limit(limit),
-    Brand.countDocuments(),
-  ]);
-  return {
-    items: docs.map((d) => mapDoc(d)),
-    total,
-    page,
-    limit,
-    totalPages: totalPagesOf(total, limit),
-  };
-}
-
-export async function createBrand(data: Record<string, unknown>) {
-  const doc = await Brand.create(data);
+export async function createBrand(data: Record<string, unknown>, store: string) {
+  const doc = await Brand.create({ ...data, store });
   return mapDoc(doc);
 }
 
-export async function updateBrand(id: string, data: Record<string, unknown>) {
+export async function updateBrand(id: string, data: Record<string, unknown>, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Brand not found");
-  const doc = await Brand.findByIdAndUpdate(id, data, { new: true });
+  const doc = await Brand.findOneAndUpdate({ _id: id, store }, data, { new: true });
   if (!doc) throw new AppError(404, "Brand not found");
   return mapDoc(doc);
 }
 
-export async function deleteBrand(id: string) {
+export async function deleteBrand(id: string, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Brand not found");
   const { Product } = await import("../models/index.js");
   const count = await Product.countDocuments({ brandId: id });
   if (count > 0) throw new AppError(400, "Brand has products. Reassign or delete them first.");
-  const result = await Brand.findByIdAndDelete(id);
+  const result = await Brand.findOneAndDelete({ _id: id, store });
   if (!result) throw new AppError(404, "Brand not found");
 }
 
@@ -300,47 +265,32 @@ export async function deleteBanner(id: string, store: string) {
   if (!result) throw new AppError(404, "Banner not found");
 }
 
-export async function listCmsPages(publicOnly = false) {
-  const filter = publicOnly ? { published: true } : {};
+export async function listCmsPages(store: string, publicOnly = false) {
+  const filter = publicOnly ? { store, published: true } : { store };
   const docs = await CmsPage.find(filter).sort({ slug: 1 });
   return docs.map((d) => mapDoc(d));
 }
 
-export async function listCmsPagesPaginated(query: PaginationQuery) {
-  const { page, limit, skip } = paginate(query);
-  const [docs, total] = await Promise.all([
-    CmsPage.find().sort({ slug: 1 }).skip(skip).limit(limit),
-    CmsPage.countDocuments(),
-  ]);
-  return {
-    items: docs.map((d) => mapDoc(d)),
-    total,
-    page,
-    limit,
-    totalPages: totalPagesOf(total, limit),
-  };
-}
-
-export async function getCmsPageBySlug(slug: string) {
-  const doc = await CmsPage.findOne({ slug, published: true });
+export async function getCmsPageBySlug(slug: string, store: string) {
+  const doc = await CmsPage.findOne({ store, slug, published: true });
   if (!doc) throw new AppError(404, "Page not found");
   return mapDoc(doc);
 }
 
-export async function createCmsPage(data: Record<string, unknown>) {
-  const existing = await CmsPage.findOne({ slug: data.slug });
+export async function createCmsPage(data: Record<string, unknown>, store: string) {
+  const existing = await CmsPage.findOne({ store, slug: data.slug });
   if (existing) throw new AppError(409, "A page with this slug already exists");
-  const doc = await CmsPage.create(data);
+  const doc = await CmsPage.create({ ...data, store });
   return mapDoc(doc);
 }
 
-export async function deleteCmsPage(slug: string) {
-  const result = await CmsPage.findOneAndDelete({ slug });
+export async function deleteCmsPage(slug: string, store: string) {
+  const result = await CmsPage.findOneAndDelete({ store, slug });
   if (!result) throw new AppError(404, "Page not found");
 }
 
-export async function updateCmsPage(slug: string, data: Record<string, unknown>) {
-  const doc = await CmsPage.findOneAndUpdate({ slug }, data, { new: true });
+export async function updateCmsPage(slug: string, data: Record<string, unknown>, store: string) {
+  const doc = await CmsPage.findOneAndUpdate({ store, slug }, data, { new: true });
   if (!doc) throw new AppError(404, "Page not found");
   return mapDoc(doc);
 }

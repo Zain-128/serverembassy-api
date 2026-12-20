@@ -6,11 +6,12 @@
  * - clears GTINs that are not valid (e.g. "8.86113E+11" from a spreadsheet), which
  *   Google Merchant Center would reject. Products keep brand + MPN as identifiers.
  *
- *   node dist/scripts/clean-catalog.js [--dry-run]
+ *   node dist/scripts/clean-catalog.js [--dry-run] [store=serverembassy]
  */
 import "dotenv/config";
 import { connectDb, disconnectDb } from "../lib/db.js";
 import { Category, Product } from "../models/index.js";
+import { storeKey } from "../lib/staff-store.js";
 import { normalizeGtin } from "../lib/gtin.js";
 
 const MERGES: Array<[from: string, into: string]> = [
@@ -21,10 +22,11 @@ const MERGES: Array<[from: string, into: string]> = [
 
 async function main() {
   const dryRun = process.argv.includes("--dry-run");
+  const store = storeKey(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "serverembassy");
   await connectDb();
 
   for (const [from, into] of MERGES) {
-    const [src, dst] = await Promise.all([Category.findOne({ slug: from }), Category.findOne({ slug: into })]);
+    const [src, dst] = await Promise.all([Category.findOne({ store, slug: from }), Category.findOne({ store, slug: into })]);
     if (!src) {
       console.log(`${from}: already gone`);
       continue;
@@ -42,7 +44,7 @@ async function main() {
 
   const gtins = { checked: 0, cleared: 0, normalized: 0, examples: [] as string[] };
   const ops = [];
-  const cursor = Product.find({ gtin: { $nin: ["", null] } }).select("gtin").lean().cursor();
+  const cursor = Product.find({ store, gtin: { $nin: ["", null] } }).select("gtin").lean().cursor();
   for await (const p of cursor) {
     gtins.checked++;
     const ok = normalizeGtin(p.gtin);

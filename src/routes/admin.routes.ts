@@ -468,7 +468,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      res.json(await productImport.bulkEditProducts(req.body.ids, req.body.set));
+      res.json(await productImport.bulkEditProducts(req.body.ids, req.body.set, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -481,16 +481,16 @@ router.get(
   async (req, res, next) => {
     try {
       const q = req.query as z.infer<typeof adminListQuery>;
-      res.json(await catalogService.listCategoriesPaginated({ page: q.page, limit: q.limit }));
+      res.json(await catalogService.listCategoriesPaginated(adminStore(req), { page: q.page, limit: q.limit }));
     } catch (e) {
       next(e);
     }
   },
 );
 
-router.get("/categories/all", async (_req, res, next) => {
+router.get("/categories/all", async (req, res, next) => {
   try {
-    res.json(await catalogService.listAllCategories());
+    res.json(await catalogService.listAllCategories(adminStore(req)));
   } catch (e) {
     next(e);
   }
@@ -502,7 +502,7 @@ router.post(
   validateBody(categoryFields),
   async (req, res, next) => {
     try {
-      res.status(201).json(await catalogService.createCategory(req.body));
+      res.status(201).json(await catalogService.createCategory(req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -515,7 +515,7 @@ router.patch(
   validateBody(categoryBody),
   async (req, res, next) => {
     try {
-      const category = await catalogService.updateCategory(req.params.id as string, req.body);
+      const category = await catalogService.updateCategory(req.params.id as string, req.body, adminStore(req));
       // Moving a category or changing its % changes what its products sell for.
       if (["parentId", "seFeePercent", "seProfitPercent"].some((k) => k in req.body)) await sePricing.repriceSeProducts();
       res.json(category);
@@ -530,7 +530,7 @@ router.delete(
   requireStaff(["super_admin", "admin", "catalog"]),
   async (req, res, next) => {
     try {
-      await catalogService.deleteCategory(req.params.id as string);
+      await catalogService.deleteCategory(req.params.id as string, adminStore(req));
       res.status(204).send();
     } catch (e) {
       next(e);
@@ -565,9 +565,9 @@ router.put(
   },
 );
 
-router.get("/brands", async (_req, res, next) => {
+router.get("/brands", async (req, res, next) => {
   try {
-    res.json(await catalogService.listBrands());
+    res.json(await catalogService.listBrands(adminStore(req)));
   } catch (e) {
     next(e);
   }
@@ -587,7 +587,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      res.status(201).json(await catalogService.createBrand(req.body));
+      res.status(201).json(await catalogService.createBrand(req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -872,9 +872,9 @@ router.delete(
   },
 );
 
-router.get("/pages", async (_req, res, next) => {
+router.get("/pages", async (req, res, next) => {
   try {
-    res.json(await catalogService.listCmsPages());
+    res.json(await catalogService.listCmsPages(adminStore(req)));
   } catch (e) {
     next(e);
   }
@@ -892,7 +892,7 @@ router.patch(
   ),
   async (req, res, next) => {
     try {
-      res.json(await catalogService.updateCmsPage(req.params.slug as string, req.body));
+      res.json(await catalogService.updateCmsPage(req.params.slug as string, req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -912,7 +912,7 @@ router.patch(
   ),
   async (req, res, next) => {
     try {
-      res.json(await catalogService.updateBrand(req.params.id as string, req.body));
+      res.json(await catalogService.updateBrand(req.params.id as string, req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -924,7 +924,7 @@ router.delete(
   requireStaff(["super_admin", "admin", "catalog"]),
   async (req, res, next) => {
     try {
-      await catalogService.deleteBrand(req.params.id as string);
+      await catalogService.deleteBrand(req.params.id as string, adminStore(req));
       res.status(204).send();
     } catch (e) {
       next(e);
@@ -945,7 +945,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      res.status(201).json(await catalogService.createCmsPage(req.body));
+      res.status(201).json(await catalogService.createCmsPage(req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -957,7 +957,7 @@ router.delete(
   requireStaff(["super_admin", "admin", "content"]),
   async (req, res, next) => {
     try {
-      await catalogService.deleteCmsPage(req.params.slug as string);
+      await catalogService.deleteCmsPage(req.params.slug as string, adminStore(req));
       res.status(204).send();
     } catch (e) {
       next(e);

@@ -85,21 +85,32 @@ const storeSettingsSchema = new Schema(
   { timestamps: true },
 );
 
+/** Stores, each with products, categories, brands, pages, coupons and banners of its own. */
+export const PRODUCT_STORES = ["serverembassy", "powerline", "luckygirl"] as const;
+const ownStore = { type: String, enum: PRODUCT_STORES, default: "powerline" } as const;
+
 const brandSchema = new Schema(
   {
-    slug: { type: String, required: true, unique: true, index: true },
+    store: ownStore,
+    /** Id the record had while the stores shared one list. */
+    sharedId: { type: Schema.Types.ObjectId },
+    slug: { type: String, required: true },
     name: { type: String, required: true, index: true },
     logoUrl: String,
     featured: { type: Boolean, default: false, index: true },
     sortOrder: { type: Number, default: 0 },
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storebrands" },
 );
+brandSchema.index({ store: 1, slug: 1 }, { unique: true });
 
 const categorySchema = new Schema(
   {
+    store: ownStore,
+    /** Id the record had while the stores shared one list. */
+    sharedId: { type: Schema.Types.ObjectId },
     parentId: { type: Schema.Types.ObjectId, ref: "Category", default: null, index: true },
-    slug: { type: String, required: true, unique: true, index: true },
+    slug: { type: String, required: true },
     name: { type: String, required: true },
     description: { type: String, default: "" },
     /** <title> and meta description of the category page; empty = made from the name. */
@@ -115,11 +126,9 @@ const categorySchema = new Schema(
     showOnHomepage: { type: Boolean, default: false, index: true },
     sortOrder: { type: Number, default: 0 },
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storecategories" },
 );
-
-/** Stores with products, coupons and banners of their own. */
-export const PRODUCT_STORES = ["serverembassy", "powerline", "luckygirl"] as const;
+categorySchema.index({ store: 1, slug: 1 }, { unique: true });
 
 const productImageSchema = new Schema(
   {
@@ -270,13 +279,15 @@ blogPostSchema.index({ store: 1, slug: 1 }, { unique: true });
 
 const cmsPageSchema = new Schema(
   {
-    slug: { type: String, required: true, unique: true },
+    store: ownStore,
+    slug: { type: String, required: true },
     title: { type: String, required: true },
     body: { type: String, default: "" },
     published: { type: Boolean, default: true },
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storepages" },
 );
+cmsPageSchema.index({ store: 1, slug: 1 }, { unique: true });
 
 const orderItemSchema = new Schema(
   {

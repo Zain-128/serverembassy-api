@@ -58,7 +58,7 @@ export async function updatePage(path: string, input: SeoInput) {
 /** Meta texts only: name, URL, parent and the rest of the category stay as they are. */
 export async function updateCategorySeo(id: string, { metaTitle, metaDescription }: SeoInput) {
   if (!isValidObjectId(id)) throw new AppError(404, "Category not found");
-  const doc = await Category.findByIdAndUpdate(id, { $set: { metaTitle, metaDescription } }, { new: true });
+  const doc = await Category.findOneAndUpdate({ _id: id, store: STORE }, { $set: { metaTitle, metaDescription } }, { new: true });
   if (!doc) throw new AppError(404, "Category not found");
   return mapDoc(doc);
 }

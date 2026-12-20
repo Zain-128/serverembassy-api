@@ -113,8 +113,8 @@ type ExportOptions = {
 };
 
 /** The category and all its subcategories. */
-async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> {
-  const all = await Category.find().select("slug parentId").lean();
+async function categoryWithDescendants(slug: string, store: string): Promise<Types.ObjectId[]> {
+  const all = await Category.find({ store }).select("slug parentId").lean();
   const root = all.find((c) => c.slug === slug);
   if (!root) throw new AppError(404, "Category not found");
   const ids = [root._id as Types.ObjectId];
@@ -139,9 +139,9 @@ async function exportFilter(opts: ExportOptions) {
   const and: Record<string, unknown>[] = [{ store }];
   // Google refuses products without a price ("Call for Price").
   if (opts.gmcOnly) and.push(GOOGLE_FEED_PRODUCTS);
-  if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
+  if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug, store) } });
   if (opts.brandSlug) {
-    const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();
+    const brand = await Brand.findOne({ store, slug: opts.brandSlug }).select("_id").lean();
     if (!brand) throw new AppError(404, "Brand not found");
     and.push({ brandId: brand._id });
   }
@@ -166,8 +166,8 @@ export async function exportProductsCsv(
 ): Promise<number> {
   const columns: readonly Column[] = layout === "google" ? GOOGLE_FEED_COLUMNS : EXPORT_COLUMNS;
   const [brands, categories] = await Promise.all([
-    Brand.find().select("name").lean(),
-    Category.find().select("name parentId").lean(),
+    Brand.find({ store: storeKey(opts.store) }).select("name").lean(),
+    Category.find({ store: storeKey(opts.store) }).select("name parentId").lean(),
   ]);
   const brandName = new Map(brands.map((b) => [String(b._id), b.name as string]));
   const catById = new Map(categories.map((c) => [String(c._id), c]));

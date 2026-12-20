@@ -76,7 +76,8 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   const limit = Math.min(100, Math.max(1, query.limit ?? 24));
   const skip = (page - 1) * limit;
 
-  const filter: Record<string, unknown> = { store: storeKey(query.type || query.store) };
+  const store = storeKey(query.type || query.store);
+  const filter: Record<string, unknown> = { store };
 
   if (publicOnly) {
     filter.status = "published";
@@ -103,11 +104,11 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   }
 
   if (query.categorySlug) {
-    let cat = await Category.findOne({ slug: query.categorySlug });
+    let cat = await Category.findOne({ store, slug: query.categorySlug });
     if (!cat && query.categorySlug.endsWith("s")) {
-      cat = await Category.findOne({ slug: query.categorySlug.replace(/s$/, "") });
+      cat = await Category.findOne({ store, slug: query.categorySlug.replace(/s$/, "") });
     } else if (!cat) {
-      cat = await Category.findOne({ slug: `${query.categorySlug}s` });
+      cat = await Category.findOne({ store, slug: `${query.categorySlug}s` });
     }
     if (!cat) return { items: [], total: 0, page, limit, totalPages: 0 };
     const ids = await getCategoryDescendantIds(cat._id as Types.ObjectId);
@@ -115,7 +116,7 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   }
 
   if (query.brandSlug) {
-    const brand = await Brand.findOne({ slug: query.brandSlug });
+    const brand = await Brand.findOne({ store, slug: query.brandSlug });
     if (brand) filter.brandId = brand._id;
   }
 
@@ -261,7 +262,19 @@ async function dropGeneratedSeMeta(doc: { _id: unknown; seMetaTitle?: string | n
   if (Object.keys(empty).length) await Product.updateOne({ _id: doc._id }, { $set: empty });
 }
 
+/** A product's category and brand must be its own store's. */
+async function assertOwnTaxonomy(store: unknown, data: Record<string, unknown>) {
+  const own = { store: storeKey(store) };
+  if (data.categoryId !== undefined && !(isValidObjectId(data.categoryId) && (await Category.exists({ _id: String(data.categoryId), ...own })))) {
+    throw new AppError(400, "This category is not in your store any more. Reload the page and pick it again.");
+  }
+  if (data.brandId !== undefined && !(isValidObjectId(data.brandId) && (await Brand.exists({ _id: String(data.brandId), ...own })))) {
+    throw new AppError(400, "This brand is not in your store any more. Reload the page and pick it again.");
+  }
+}
+
 export async function createProduct(data: Record<string, unknown>) {
+  await assertOwnTaxonomy(data.store, data);
   const doc = await Product.create(withSeoDefaults(await withMirroredImages(data)));
   await dropGeneratedSeMeta(doc);
   await repriceSeProducts({ _id: doc._id });
@@ -271,6 +284,11 @@ export async function createProduct(data: Record<string, unknown>) {
 
 export async function updateProduct(id: string, data: Record<string, unknown>) {
   if (!isValidObjectId(id)) throw new AppError(404, "Product not found");
+  if (data.categoryId !== undefined || data.brandId !== undefined) {
+    const product = await Product.findById(id).select("store").lean();
+    if (!product) throw new AppError(404, "Product not found");
+    await assertOwnTaxonomy(product.store, data);
+  }
   let patch = await withMirroredImages(data);
   // A meta field sent empty is filled again from the (possibly new) title.
   if (["metaTitle", "metaDescription"].some((k) => k in patch && !String(patch[k] ?? "").trim())) {
