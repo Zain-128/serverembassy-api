@@ -252,11 +252,19 @@ export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
   return out as T;
 }
 
-/** The admin form sends the generated text back unchanged; kept empty, it goes on following the title. */
-async function dropGeneratedSeMeta(doc: { _id: unknown; seMetaDescription?: string | null; title?: string; mpn?: string; sku?: string; condition?: string }) {
-  if (doc.seMetaDescription && doc.seMetaDescription.trim() === defaultSeMetaDescription(doc)) {
-    await Product.updateOne({ _id: doc._id }, { $set: { seMetaDescription: "" } });
-  }
+/** Server Embassy's own meta fields and the text generated for each. */
+const SE_META = { seMetaTitle: defaultMetaTitle, seMetaDescription: defaultSeMetaDescription } as const;
+const SE_META_KEYS = Object.keys(SE_META) as (keyof typeof SE_META)[];
+type SeMetaSource = { title?: string; mpn?: string; sku?: string; condition?: string };
+
+/** The admin form sends generated texts back unchanged; kept empty, they go on following the title. */
+function generatedSeMeta(values: Partial<Record<keyof typeof SE_META, unknown>>, product: SeMetaSource) {
+  const same = SE_META_KEYS.filter((k) => values[k] && String(values[k]).trim() === SE_META[k](product));
+  return Object.fromEntries(same.map((k) => [k, ""]));
+}
+async function dropGeneratedSeMeta(doc: { _id: unknown; seMetaTitle?: string | null; seMetaDescription?: string | null } & SeMetaSource) {
+  const empty = generatedSeMeta(doc, doc);
+  if (Object.keys(empty).length) await Product.updateOne({ _id: doc._id }, { $set: empty });
 }
 
 export async function createProduct(data: Record<string, unknown>) {
@@ -278,10 +286,10 @@ export async function updateProduct(id: string, data: Record<string, unknown>) {
     patch = { ...patch };
     for (const k of ["metaTitle", "metaDescription"]) if (k in patch && !String(patch[k] ?? "").trim()) patch[k] = filled[k];
   }
-  if (patch.seMetaDescription) {
-    // The text generated from the old title, sent back along with a new one.
+  if (patch.seMetaTitle || patch.seMetaDescription) {
+    // Texts generated from the old title, sent back along with a new one.
     const before = await Product.findById(id).select("title mpn sku condition").lean();
-    if (before && String(patch.seMetaDescription).trim() === defaultSeMetaDescription(before)) patch = { ...patch, seMetaDescription: "" };
+    if (before) patch = { ...patch, ...generatedSeMeta(patch, before) };
   }
   const found = await Product.findByIdAndUpdate(id, patch, { new: true });
   if (!found) throw new AppError(404, "Product not found");

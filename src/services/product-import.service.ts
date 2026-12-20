@@ -4,7 +4,7 @@ import { mirrorPendingInBackground } from "./image-mirror.service.js";
 import { withSeoDefaults } from "./product.service.js";
 import { normalizeGtin } from "../lib/gtin.js";
 import { AppError } from "../lib/errors.js";
-import { defaultSeMetaDescription } from "../lib/product-seo.js";
+import { defaultMetaTitle, defaultSeMetaDescription } from "../lib/product-seo.js";
 import { isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 
 /**
@@ -355,14 +355,18 @@ async function fieldsFromRow(
   return { set, unset };
 }
 
-/** meta_description of a Server Embassy sheet is that store's own; the generated text (from an export) is not stored. */
+/** meta_title and meta_description of a Server Embassy sheet are that store's own; generated texts (from an export) are not stored. */
 function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingProduct) {
-  const text = set.metaDescription;
-  delete set.metaDescription;
-  if (typeof text !== "string") return;
   const before = { title: current?.title ?? "", mpn: current?.mpn || current?.sku || mpn, condition: current?.condition ?? "" };
   const after = { title: String(set.title ?? before.title), mpn, condition: String(set.condition ?? before.condition) };
-  set.seMetaDescription = [before, after].some((p) => defaultSeMetaDescription(p) === text.trim()) ? "" : text;
+  for (const [from, to, generate] of [
+    ["metaTitle", "seMetaTitle", defaultMetaTitle],
+    ["metaDescription", "seMetaDescription", defaultSeMetaDescription],
+  ] as const) {
+    const text = set[from];
+    delete set[from];
+    if (typeof text === "string") set[to] = [before, after].some((p) => generate(p) === text.trim()) ? "" : text;
+  }
 }
 
 export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, store: string): Promise<ImportResult> {

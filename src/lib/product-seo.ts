@@ -87,6 +87,11 @@ export function defaultSeMetaDescription(p: SeoSource): string {
   return `${head}${short}${tail}`.replace("….", "…");
 }
 
+/** The meta title Server Embassy shows: the one staff wrote for it, else the generated one. */
+export function seMetaTitleOf(p: SeoSource & { seMetaTitle?: unknown }): string {
+  return String(p.seMetaTitle ?? "").trim() || defaultMetaTitle(p);
+}
+
 /** The meta description Server Embassy shows: the one staff wrote for it, else the generated one. */
 export function seMetaDescriptionOf(p: SeoSource & { seMetaDescription?: unknown }): string {
   return String(p.seMetaDescription ?? "").trim() || defaultSeMetaDescription(p);

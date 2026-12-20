@@ -147,7 +147,8 @@ const productSchema = new Schema(
     /** <title> and meta description; the storefronts add the site name to the title. */
     metaTitle: { type: String, default: "" },
     metaDescription: { type: String, default: "" },
-    /** Meta description written for Server Embassy alone; empty = generated (lib/product-seo). */
+    /** Meta title and description written for Server Embassy alone; empty = generated (lib/product-seo). */
+    seMetaTitle: { type: String, default: "" },
     seMetaDescription: { type: String, default: "" },
     features: { type: [String], default: [] },
     specs: { type: [{ label: String, value: String }], default: [] },

@@ -17,7 +17,7 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
-import { seMetaDescriptionOf } from "../lib/product-seo.js";
+import { seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 import * as seoService from "../services/seo.service.js";
 import * as sePricing from "../services/se-pricing.service.js";
 import * as staffService from "../services/staff.service.js";
@@ -114,15 +114,20 @@ router.get("/dashboard", async (req, res, next) => {
 
 const isSeAdmin = (req: Request) => sePricing.isServerEmbassy(req.headers["x-store-origin"]);
 
-/** Server Embassy staff edit that store's own meta description; Power Line's stays as it is. */
+/** Server Embassy staff edit that store's own meta title and description; Power Line's stay as they are. */
 function ownMeta(req: Request, body: Record<string, unknown>) {
-  if (!isSeAdmin(req) || !("metaDescription" in body)) return body;
-  const { metaDescription, ...rest } = body;
-  return { ...rest, seMetaDescription: metaDescription };
+  if (!isSeAdmin(req)) return body;
+  const { metaTitle, metaDescription, ...rest } = body;
+  return {
+    ...rest,
+    ...(metaTitle !== undefined ? { seMetaTitle: metaTitle } : {}),
+    ...(metaDescription !== undefined ? { seMetaDescription: metaDescription } : {}),
+  };
 }
 function adminView<T>(req: Request, product: T): T {
   if (!product || !isSeAdmin(req)) return product;
-  return { ...product, metaDescription: seMetaDescriptionOf(product as Parameters<typeof seMetaDescriptionOf>[0]) };
+  const p = product as Parameters<typeof seMetaTitleOf>[0] & Parameters<typeof seMetaDescriptionOf>[0];
+  return { ...product, metaTitle: seMetaTitleOf(p), metaDescription: seMetaDescriptionOf(p) };
 }
 
 const productBody = z.object({
