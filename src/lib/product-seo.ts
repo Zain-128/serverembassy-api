@@ -49,24 +49,21 @@ export function defaultMetaTitle(p: SeoSource): string {
   return clip(title, 60);
 }
 
-/** A 160-character summary: what it is, condition, warranty, shipping. */
+/**
+ * "CODE: what it is. Condition. Shipped all over the USA.", at most 160 characters.
+ * The part number comes first and is never cut, so similar products stay distinct.
+ */
 export function defaultMetaDescription(p: SeoSource): string {
   const code = (p.mpn || p.sku || "").trim();
   let name = (p.title || "").replace(/\s+/g, " ").trim();
-  // Titles usually start with the part number; say it once, in brackets.
+  // Titles usually start with the part number; say it once.
   if (code && name.toLowerCase().startsWith(code.toLowerCase())) name = name.slice(code.length).replace(/^[\s\-–—|:]+/, "");
-  const condition = CONDITION_LABEL[String(p.condition)] ?? "";
-  const warranty = (p.warranty || "").trim();
-  const facts = [condition, warranty && !/warranty/i.test(warranty) ? `${warranty} warranty` : warranty].filter(Boolean).join(", ");
-  const bracket = code && name && !name.toLowerCase().includes(code.toLowerCase()) ? ` (${code})` : "";
-  const head = `Buy the ${name || code}${bracket}.`;
-  const factLine = facts ? ` ${facts}.` : "";
-  // Longest version that fits in 160 characters; a very long title is cut instead.
-  for (const tail of [" In stock and shipped all over the USA.", " Fast US shipping.", ""]) {
-    const text = `${head}${factLine}${tail}`;
-    if (text.length <= 160) return text;
-  }
-  return `${clip(`Buy the ${name || code}`, 160 - factLine.length - 2)}….${factLine}`.slice(0, 160);
+  const condition = CONDITION_LABEL[String(p.condition)];
+  const tail = `.${condition ? ` ${condition}.` : ""} Shipped all over the USA.`;
+  const head = code && name ? `${code}: ` : code;
+  const room = Math.max(0, 160 - head.length - tail.length);
+  const short = name.length > room ? `${clip(name, room - 1)}…` : name.replace(/\.+$/, "");
+  return `${head}${short}${tail}`.replace("….", "…");
 }
 
 type SummarySource = SeoSource & {

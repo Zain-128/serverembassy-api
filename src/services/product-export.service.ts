@@ -124,7 +124,7 @@ async function categoryWithDescendants(slug: string): Promise<Types.ObjectId[]> 
 }
 
 /** What the Google feed lists. */
-const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", price: { $gt: 0 } };
+export const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", price: { $gt: 0 } };
 
 /** How many products the Google feed lists now; the storefront shows it as its stock count. */
 export async function countGoogleFeedProducts() {
