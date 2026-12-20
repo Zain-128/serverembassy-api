@@ -219,6 +219,10 @@ export async function createOrder(input: CheckoutInput) {
       );
     }
 
+    if (storeType === "serverembassy" && !p.gmc) {
+      throw new AppError(400, `${p.sku} is available on order only. Please remove it from your cart and request a quote for it.`);
+    }
+
     const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
     // Ignore any browser-submitted price; ALWAYS take verified price from database
     const unitPrice = storeType === "serverembassy" ? seUnitPrice(p) : p.price;
