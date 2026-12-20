@@ -139,7 +139,11 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
     filter[priceField] = range;
   }
 
-  if (query.inStock) filter.stock = { $gt: 0 };
+  if (query.inStock) {
+    filter.stock = { $gt: 0 };
+    // On Server Embassy only the Google feed products are our own stock.
+    if (query.sePrices) filter.gmc = true;
+  }
   if (query.featured) filter.featured = true;
   if (query.deal) filter.isDeal = true;
 
@@ -155,7 +159,8 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
             : { createdAt: -1 };
 
   const [docs, total] = await Promise.all([
-    Product.find(filter).populate(productPopulate).sort(sort).skip(skip).limit(limit),
+    // Imported products share a createdAt; _id keeps every product on exactly one page.
+    Product.find(filter).populate(productPopulate).sort({ ...sort, _id: -1 }).skip(skip).limit(limit),
     Product.countDocuments(filter),
   ]);
 
