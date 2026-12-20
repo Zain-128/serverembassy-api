@@ -2,6 +2,7 @@ import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product, type PublishStatus } from "../models/index.js";
 import { AppError, mapDoc } from "../lib/errors.js";
 import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
+import { GOOGLE_FEED_PRODUCTS } from "./product-export.service.js";
 import { withMirroredImages } from "./image-mirror.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productUrl } from "../lib/product-seo.js";
 
@@ -179,13 +180,16 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
  * Same visibility rules as the Power Line storefront listing (published,
  * excluding Lucky Girl items).
  */
-export async function listSitemapProducts(query: { page?: number; limit?: number }) {
+export async function listSitemapProducts(query: { page?: number; limit?: number; stock?: "in" | "order" }) {
   const page = Math.max(1, query.page ?? 1);
   const limit = Math.min(5000, Math.max(1, query.limit ?? 5000));
   const filter = {
     status: "published",
     store: { $ne: "luckygirl" },
     type: { $ne: "luckygirl" },
+    // Server Embassy lists its own stock (the Google feed products) in a sitemap of its own.
+    ...(query.stock === "in" ? { $and: [GOOGLE_FEED_PRODUCTS] } : {}),
+    ...(query.stock === "order" ? { $nor: [GOOGLE_FEED_PRODUCTS] } : {}),
   };
   const [docs, total] = await Promise.all([
     Product.find(filter)

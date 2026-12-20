@@ -70,12 +70,14 @@ router.get(
 const sitemapQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(5000).optional(),
+  /** "in": our own stock; "order": everything else; unset: all. */
+  stock: z.enum(["in", "order"]).optional(),
 });
 
 router.get("/products/sitemap", validateQuery(sitemapQuerySchema), async (req, res, next) => {
   try {
     const q = req.query as z.infer<typeof sitemapQuerySchema>;
-    res.json(await productService.listSitemapProducts({ page: q.page, limit: q.limit }));
+    res.json(await productService.listSitemapProducts({ page: q.page, limit: q.limit, stock: q.stock }));
   } catch (e) {
     next(e);
   }
