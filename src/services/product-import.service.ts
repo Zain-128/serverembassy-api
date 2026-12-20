@@ -4,7 +4,8 @@ import { mirrorPendingInBackground } from "./image-mirror.service.js";
 import { withSeoDefaults } from "./product.service.js";
 import { normalizeGtin } from "../lib/gtin.js";
 import { AppError } from "../lib/errors.js";
-import { repriceSeProducts } from "./se-pricing.service.js";
+import { defaultSeMetaDescription } from "../lib/product-seo.js";
+import { isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 
 /**
  * Bulk product import keyed on MPN.
@@ -78,6 +79,8 @@ export const mpnKey = (value: unknown) => String(value ?? "").trim().toUpperCase
 const CI = { locale: "en", strength: 2 } as const;
 
 type ExistingProduct = {
+  title?: string;
+  condition?: string;
   _id: Types.ObjectId;
   sku: string;
   mpn?: string;
@@ -92,7 +95,7 @@ type ExistingProduct = {
  */
 async function findByMpn(keys: string[]) {
   if (!keys.length) return new Map<string, ExistingProduct[]>();
-  const fields = "sku mpn price compareAtPrice";
+  const fields = "sku mpn title condition price compareAtPrice";
   const [byMpn, bySku] = await Promise.all([
     Product.find({ ...HARDWARE, mpn: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
     Product.find({ ...HARDWARE, mpn: { $in: ["", null] }, sku: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
@@ -352,6 +355,16 @@ async function fieldsFromRow(
   return { set, unset };
 }
 
+/** meta_description of a Server Embassy sheet is that store's own; the generated text (from an export) is not stored. */
+function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingProduct) {
+  const text = set.metaDescription;
+  delete set.metaDescription;
+  if (typeof text !== "string") return;
+  const before = { title: current?.title ?? "", mpn: current?.mpn || current?.sku || mpn, condition: current?.condition ?? "" };
+  const after = { title: String(set.title ?? before.title), mpn, condition: String(set.condition ?? before.condition) };
+  set.seMetaDescription = [before, after].some((p) => defaultSeMetaDescription(p) === text.trim()) ? "" : text;
+}
+
 export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, store: string): Promise<ImportResult> {
   const result: ImportResult = { created: 0, updated: 0, skippedExisting: 0, notFound: [], errors: [] };
   const brands = new BrandResolver();
@@ -382,6 +395,7 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
           continue;
         }
         const { set, unset } = await fieldsFromRow(row, brands, categories, current);
+        if (isServerEmbassy(store)) toSeMeta(set, rawMpn, current);
         if (!Object.keys(set).length && !Object.keys(unset).length) continue;
         ops.push({
           updateOne: {
@@ -403,6 +417,7 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
         throw new Error(`new product needs ${missing.map((m) => (m === "productType" ? "product_type" : m)).join(", ")}`);
       }
       const { set } = await fieldsFromRow(row, brands, categories);
+      if (isServerEmbassy(store)) toSeMeta(set, rawMpn);
       const slug = await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn));
       await Product.create(
         withSeoDefaults({

@@ -1,4 +1,4 @@
-import express, { Router } from "express";
+import express, { Router, type Request } from "express";
 import { z } from "zod";
 import {
   PUBLISH_STATUSES,
@@ -17,6 +17,7 @@ import * as catalogService from "../services/catalog.service.js";
 import * as orderService from "../services/order.service.js";
 import * as couponService from "../services/coupon.service.js";
 import * as blogService from "../services/blog.service.js";
+import { seMetaDescriptionOf } from "../lib/product-seo.js";
 import * as seoService from "../services/seo.service.js";
 import * as sePricing from "../services/se-pricing.service.js";
 import * as staffService from "../services/staff.service.js";
@@ -110,6 +111,19 @@ router.get("/dashboard", async (req, res, next) => {
     next(e);
   }
 });
+
+const isSeAdmin = (req: Request) => sePricing.isServerEmbassy(req.headers["x-store-origin"]);
+
+/** Server Embassy staff edit that store's own meta description; Power Line's stays as it is. */
+function ownMeta(req: Request, body: Record<string, unknown>) {
+  if (!isSeAdmin(req) || !("metaDescription" in body)) return body;
+  const { metaDescription, ...rest } = body;
+  return { ...rest, seMetaDescription: metaDescription };
+}
+function adminView<T>(req: Request, product: T): T {
+  if (!product || !isSeAdmin(req)) return product;
+  return { ...product, metaDescription: seMetaDescriptionOf(product as Parameters<typeof seMetaDescriptionOf>[0]) };
+}
 
 const productBody = z.object({
   sku: z.string().min(1),
@@ -237,7 +251,7 @@ router.get(
         },
         false,
       );
-      res.json(result);
+      res.json({ ...result, items: result.items.map((p) => adminView(req, p)) });
     } catch (e) {
       next(e);
     }
@@ -246,7 +260,7 @@ router.get(
 
 router.get("/products/:id", async (req, res, next) => {
   try {
-    res.json(await productService.getProductById(req.params.id as string));
+    res.json(adminView(req, await productService.getProductById(req.params.id as string)));
   } catch (e) {
     next(e);
   }
@@ -262,12 +276,12 @@ router.post(
       const store = rest.type || rest.store || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "powerline";
       await productImport.assertMpnFree(rest.mpn);
       const product = await productService.createProduct({
-        ...rest,
+        ...ownMeta(req, rest),
         store,
         type: store,
         dealEndsAt: dealEndsAt ? new Date(dealEndsAt) : undefined,
       });
-      res.status(201).json(product);
+      res.status(201).json(adminView(req, product));
     } catch (e) {
       next(e);
     }
@@ -288,12 +302,12 @@ router.patch(
         }
       }
       const product = await productService.updateProduct(req.params.id as string, {
-        ...rest,
+        ...ownMeta(req, rest),
         ...(dealEndsAt !== undefined
           ? { dealEndsAt: dealEndsAt ? new Date(dealEndsAt) : null }
           : {}),
       });
-      res.json(product);
+      res.json(adminView(req, product));
     } catch (e) {
       next(e);
     }
@@ -971,7 +985,7 @@ router.patch("/seo/pages", seoEditors, validateBody(seoFields.extend({ path: z.s
 router.patch("/seo/products/:id", seoEditors, validateBody(seoFields), async (req, res, next) => {
   try {
     const { metaTitle, metaDescription } = req.body;
-    res.json(await productService.updateProduct(req.params.id as string, { metaTitle, metaDescription }));
+    res.json(adminView(req, await productService.updateProduct(req.params.id as string, ownMeta(req, { metaTitle, metaDescription }))));
   } catch (e) {
     next(e);
   }
