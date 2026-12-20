@@ -2,7 +2,7 @@ import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { isServerEmbassy } from "./se-pricing.service.js";
-import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf } from "../lib/product-seo.js";
+import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
  * Product CSV export in the same Google Shopping layout the admin bulk import
@@ -215,7 +215,7 @@ export async function exportProductsCsv(
       title: p.title,
       description: p.description,
       detail_description: p.detailDescription,
-      meta_title: p.metaTitle || defaultMetaTitle(seo),
+      meta_title: sePriced ? seMetaTitleOf({ ...seo, seMetaTitle: p.seMetaTitle }) : p.metaTitle || defaultMetaTitle(seo),
       meta_description: sePriced ? seMetaDescriptionOf({ ...seo, seMetaDescription: p.seMetaDescription }) : p.metaDescription || defaultMetaDescription(seo),
       // Always this storefront's own page, never the supplier's address the feed came with.
       link: productUrl(p.slug, opts.store),

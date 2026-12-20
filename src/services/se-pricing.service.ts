@@ -2,7 +2,7 @@ import { Types } from "mongoose";
 import { Category, Product, StoreSettings } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
-import { productSummary, seMetaDescriptionOf } from "../lib/product-seo.js";
+import { productSummary, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
  * Server Embassy prices. A product's `price` and `compareAtPrice` are its cost
@@ -147,8 +147,14 @@ export function repriceSeProductsInBackground() {
 /** A product as Server Embassy shows and sells it: its own prices in place of the cost. */
 export function withSePrices<T extends Record<string, unknown>>(p: T): T {
   if (!p || typeof p.sePrice !== "number") return p;
-  const { sePrice, seCompareAtPrice, seMetaDescription, ...rest } = p as Record<string, unknown>;
-  const out: Record<string, unknown> = { ...rest, price: sePrice, description: productSummary(rest), metaDescription: seMetaDescriptionOf({ ...rest, seMetaDescription }) };
+  const { sePrice, seCompareAtPrice, seMetaTitle, seMetaDescription, ...rest } = p as Record<string, unknown>;
+  const out: Record<string, unknown> = {
+    ...rest,
+    price: sePrice,
+    description: productSummary(rest),
+    metaTitle: seMetaTitleOf({ ...rest, seMetaTitle }),
+    metaDescription: seMetaDescriptionOf({ ...rest, seMetaDescription }),
+  };
   // Only Google feed products are our own stock; the rest are ordered from suppliers.
   if (!rest.gmc) out.stock = 0;
   if (typeof seCompareAtPrice === "number" && seCompareAtPrice > 0) out.compareAtPrice = seCompareAtPrice;
@@ -162,7 +168,7 @@ export function withSePrices<T extends Record<string, unknown>>(p: T): T {
  */
 export function forStorefront<T extends Record<string, unknown>>(p: T, serverEmbassy: boolean): T {
   if (serverEmbassy) return withSePrices(p);
-  const { sePrice: _a, seCompareAtPrice: _b, seMetaDescription: _c, ...rest } = p as Record<string, unknown>;
+  const { sePrice: _a, seCompareAtPrice: _b, seMetaTitle: _c, seMetaDescription: _d, ...rest } = p as Record<string, unknown>;
   return rest as T;
 }
 
