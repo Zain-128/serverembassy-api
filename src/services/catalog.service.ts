@@ -276,42 +276,27 @@ export async function updateStoreSettings(data: Record<string, unknown>, origin?
   return mapDoc(doc);
 }
 
-export async function listBanners(activeOnly = false) {
-  const filter = activeOnly ? { active: true } : {};
+export async function listBanners(store: string, activeOnly = false) {
+  const filter = activeOnly ? { store, active: true } : { store };
   const docs = await Banner.find(filter).sort({ sortOrder: 1 });
   return docs.map((d) => mapDoc(d));
 }
 
-export async function listBannersPaginated(query: PaginationQuery) {
-  const { page, limit, skip } = paginate(query);
-  const [docs, total] = await Promise.all([
-    Banner.find().sort({ sortOrder: 1 }).skip(skip).limit(limit),
-    Banner.countDocuments(),
-  ]);
-  return {
-    items: docs.map((d) => mapDoc(d)),
-    total,
-    page,
-    limit,
-    totalPages: totalPagesOf(total, limit),
-  };
-}
-
-export async function createBanner(data: Record<string, unknown>) {
-  const doc = await Banner.create(data);
+export async function createBanner(data: Record<string, unknown>, store: string) {
+  const doc = await Banner.create({ ...data, store });
   return mapDoc(doc);
 }
 
-export async function updateBanner(id: string, data: Record<string, unknown>) {
+export async function updateBanner(id: string, data: Record<string, unknown>, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Banner not found");
-  const doc = await Banner.findByIdAndUpdate(id, data, { new: true });
+  const doc = await Banner.findOneAndUpdate({ _id: id, store }, data, { new: true });
   if (!doc) throw new AppError(404, "Banner not found");
   return mapDoc(doc);
 }
 
-export async function deleteBanner(id: string) {
+export async function deleteBanner(id: string, store: string) {
   if (!isValidObjectId(id)) throw new AppError(404, "Banner not found");
-  const result = await Banner.findByIdAndDelete(id);
+  const result = await Banner.findOneAndDelete({ _id: id, store });
   if (!result) throw new AppError(404, "Banner not found");
 }
 

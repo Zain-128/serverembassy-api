@@ -9,6 +9,7 @@
 import "dotenv/config";
 import type { AnyBulkWriteOperation } from "mongoose";
 import { connectDb, disconnectDb } from "../lib/db.js";
+import { storeKey } from "../lib/staff-store.js";
 import { Product } from "../models/index.js";
 import { defaultMetaDescription, defaultMetaTitle, productUrl, storeOrigin } from "../lib/product-seo.js";
 
@@ -26,7 +27,7 @@ async function main() {
     ops = [];
   };
 
-  const cursor = Product.find({ store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } })
+  const cursor = Product.find({ store: storeKey(store) })
     .select("slug title mpn sku condition warranty link metaTitle metaDescription")
     .lean()
     .cursor();

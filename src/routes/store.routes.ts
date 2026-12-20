@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { z } from "zod";
 import * as productService from "../services/product.service.js";
 import * as catalogService from "../services/catalog.service.js";
@@ -8,6 +8,7 @@ import * as authService from "../services/auth.service.js";
 import * as blogService from "../services/blog.service.js";
 import * as seoService from "../services/seo.service.js";
 import { countGoogleFeedProducts } from "../services/product-export.service.js";
+import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy, publicCategory } from "../services/se-pricing.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as reviewService from "../services/review.service.js";
@@ -16,6 +17,9 @@ import { requireAuth, requireCustomer } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 
 const router = Router();
+
+/** The store a storefront request comes from. */
+const storeFrom = (req: Request) => storeKey(req.headers["x-store-origin"] || req.headers["x-store-type"] || req.query.store);
 
 const listQuerySchema = z.object({
   page: z.coerce.number().optional(),
@@ -77,7 +81,9 @@ const sitemapQuerySchema = z.object({
 router.get("/products/sitemap", validateQuery(sitemapQuerySchema), async (req, res, next) => {
   try {
     const q = req.query as z.infer<typeof sitemapQuerySchema>;
-    res.json(await productService.listSitemapProducts({ page: q.page, limit: q.limit, stock: q.stock }));
+    // Only Server Embassy splits its sitemap by stock; its older builds sent no store header.
+    const store = q.stock ? "serverembassy" : storeFrom(req);
+    res.json(await productService.listSitemapProducts({ store, page: q.page, limit: q.limit, stock: q.stock }));
   } catch (e) {
     next(e);
   }
@@ -89,8 +95,7 @@ router.get("/products/by-ids", validateQuery(z.object({ ids: z.string().optional
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const origin = (req.headers["x-store-origin"] as string) || (req.headers["x-store-type"] as string);
-    res.json(await productService.getProductsByIds(ids, true, isServerEmbassy(origin)));
+    res.json(await productService.getProductsByIds(ids, storeFrom(req)));
   } catch (e) {
     next(e);
   }
@@ -136,11 +141,7 @@ router.post(
 
 router.get("/products/:slug", async (req, res, next) => {
   try {
-    const origin =
-      (req.headers["x-store-origin"] as string) ||
-      (req.headers["x-store-type"] as string) ||
-      (req.query.store as string);
-    const product = await productService.getProductBySlug(req.params.slug, true, origin);
+    const product = await productService.getProductBySlug(req.params.slug, true, storeFrom(req));
     res.json(product);
   } catch (e) {
     next(e);
@@ -182,9 +183,9 @@ router.get("/brands", async (req, res, next) => {
   }
 });
 
-router.get("/banners", async (_req, res, next) => {
+router.get("/banners", async (req, res, next) => {
   try {
-    res.json(await catalogService.listBanners(true));
+    res.json(await catalogService.listBanners(storeFrom(req), true));
   } catch (e) {
     next(e);
   }
@@ -196,7 +197,7 @@ router.post(
   async (req, res, next) => {
     try {
       const { code, subtotal } = req.body;
-      const { coupon, discount } = await couponService.validateCoupon(code, subtotal);
+      const { coupon, discount } = await couponService.validateCoupon(code, subtotal, storeFrom(req));
       res.json({
         valid: true,
         code: coupon.code,

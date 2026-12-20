@@ -146,7 +146,7 @@ async function main() {
     };
 
     await Product.findOneAndUpdate(
-      { slug: productDoc.slug },
+      { store: "luckygirl", slug: productDoc.slug },
       productDoc,
       { upsert: true }
     );

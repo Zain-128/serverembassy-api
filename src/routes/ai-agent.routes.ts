@@ -1,5 +1,7 @@
 import { Router, Request, Response, NextFunction } from "express";
 import { orderStatusLabel } from "../lib/orderStatus.js";
+import { seUnitPrice } from "../services/se-pricing.service.js";
+import { storeKey } from "../lib/staff-store.js";
 import { Product, Order } from "../models/index.js";
 
 const router = Router();
@@ -79,6 +81,7 @@ router.get("/agent/product", async (req: Request, res: Response) => {
 
   try {
     const productDoc: any = await Product.findOne({
+      store: storeKey(req.query.store ?? req.headers["x-store-origin"]),
       $or: [
         { sku: cleanQuery },
         { sku: { $regex: safeRegex, $options: "i" } },
@@ -88,7 +91,7 @@ router.get("/agent/product", async (req: Request, res: Response) => {
     });
 
     if (productDoc) {
-      const priceNum = Number(productDoc.salePrice || productDoc.price || 0);
+      const priceNum = Number(productDoc.salePrice || seUnitPrice(productDoc));
       const units = Number(productDoc.stockQty ?? productDoc.stock ?? 0);
       const specs = `${productDoc.condition || "Enterprise Grade"} | ${productDoc.brandName || "Enterprise Hardware"} | 30-Day Warranty`;
 
@@ -142,6 +145,7 @@ router.get("/products/lookup", async (req: Request, res: Response) => {
     if (sku) {
       const cleanSku = sku.slice(0, 80);
       productDoc = await Product.findOne({
+      store: storeKey(req.query.store ?? req.headers["x-store-origin"]),
         $or: [{ sku: cleanSku }, { sku: { $regex: `^${escapeRegex(cleanSku)}$`, $options: "i" } }],
       });
     }
@@ -150,6 +154,7 @@ router.get("/products/lookup", async (req: Request, res: Response) => {
       const cleanQuery = query.slice(0, 80);
       const safeRegex = escapeRegex(cleanQuery);
       productDoc = await Product.findOne({
+      store: storeKey(req.query.store ?? req.headers["x-store-origin"]),
         $or: [
           { sku: { $regex: safeRegex, $options: "i" } },
           { title: { $regex: safeRegex, $options: "i" } },
@@ -173,8 +178,8 @@ router.get("/products/lookup", async (req: Request, res: Response) => {
           category: p.primaryCategorySlug ? p.primaryCategorySlug.replace(/-/g, " ") : "Enterprise Hardware",
           price: {
             currency: "USD",
-            amount: Number(p.salePrice || p.price || 0),
-            formatted: `$${Number(p.salePrice || p.price || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
+            amount: Number(p.salePrice || seUnitPrice(p)),
+            formatted: `$${Number(p.salePrice || seUnitPrice(p)).toLocaleString("en-US", { minimumFractionDigits: 2 })}`,
           },
           stock: {
             isAvailable,

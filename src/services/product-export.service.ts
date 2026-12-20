@@ -1,6 +1,7 @@
 import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
+import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy } from "./se-pricing.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
@@ -133,8 +134,9 @@ export async function countGoogleFeedProducts() {
 
 /** Mongo filter for an export: chosen ids, or every product of the store matching the search and filters. */
 async function exportFilter(opts: ExportOptions) {
-  if (opts.ids?.length) return { _id: { $in: cleanIds(opts.ids) } };
-  const and: Record<string, unknown>[] = [];
+  const store = storeKey(opts.store);
+  if (opts.ids?.length) return { store, _id: { $in: cleanIds(opts.ids) } };
+  const and: Record<string, unknown>[] = [{ store }];
   // Google refuses products without a price ("Call for Price").
   if (opts.gmcOnly) and.push(GOOGLE_FEED_PRODUCTS);
   if (opts.categorySlug) and.push({ categoryId: { $in: await categoryWithDescendants(opts.categorySlug) } });
@@ -142,11 +144,6 @@ async function exportFilter(opts: ExportOptions) {
     const brand = await Brand.findOne({ slug: opts.brandSlug }).select("_id").lean();
     if (!brand) throw new AppError(404, "Brand not found");
     and.push({ brandId: brand._id });
-  }
-  if ((opts.store || "").toLowerCase().trim() === "luckygirl") {
-    and.push({ $or: [{ store: "luckygirl" }, { type: "luckygirl" }] });
-  } else {
-    and.push({ store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } });
   }
   if (opts.q) {
     const rx = opts.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

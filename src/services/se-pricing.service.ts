@@ -5,8 +5,8 @@ import { env } from "../config/env.js";
 import { productSummary, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
- * Server Embassy prices. A product's `price` and `compareAtPrice` are its cost
- * (what Power Line also shows). Server Embassy sells at cost + card fee % +
+ * Server Embassy prices. A Server Embassy product's `price` and `compareAtPrice`
+ * are its cost (Power Line's products are separate records and sell at `price`). Server Embassy sells at cost + card fee % +
  * profit % (added together: $100 at 4% + 60% is $164), stored in `sePrice` and
  * `seCompareAtPrice` so the store can filter, sort and charge on them.
  * The profit % comes from the cost's price slab; a category may set one fixed
@@ -28,8 +28,6 @@ export const DEFAULT_PROFIT_SLABS: ProfitSlab[] = [
   { upTo: null, percent: 10 },
 ];
 const SETTINGS_KEY = "serverembassy";
-/** Lucky Girl items are not sold on Server Embassy. */
-const HARDWARE = { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } };
 
 export const isServerEmbassy = (store?: unknown) => /server-?embassy/i.test(String(store ?? ""));
 
@@ -111,8 +109,8 @@ export async function repriceSeProducts(filter: Record<string, unknown> = {}) {
     const seCompare = null;
     const r = await Product.updateMany(
       {
-        ...HARDWARE,
         ...filter,
+        store: "serverembassy",
         ...byCategory,
         $expr: { $or: [{ $ne: ["$sePrice", sePrice] }, { $ne: [{ $ifNull: ["$seCompareAtPrice", null] }, seCompare] }] },
       },

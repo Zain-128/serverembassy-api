@@ -5,6 +5,7 @@ import { withSeoDefaults } from "./product.service.js";
 import { normalizeGtin } from "../lib/gtin.js";
 import { AppError } from "../lib/errors.js";
 import { defaultMetaTitle, defaultSeMetaDescription } from "../lib/product-seo.js";
+import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 
 /**
@@ -71,7 +72,6 @@ export type ImportResult = {
 };
 
 /** Products that share the hardware catalog (Server Embassy + Power Line). */
-const HARDWARE = { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } };
 
 export const mpnKey = (value: unknown) => String(value ?? "").trim().toUpperCase();
 
@@ -89,16 +89,16 @@ type ExistingProduct = {
 };
 
 /**
- * Existing hardware products for these MPN keys. Matching is case-insensitive;
+ * The store's existing products for these MPN keys. Matching is case-insensitive;
  * an older product with no MPN whose SKU equals the MPN counts as a match too.
  * More than one product on a key is reported as ambiguous.
  */
-async function findByMpn(keys: string[]) {
+async function findByMpn(keys: string[], store: string) {
   if (!keys.length) return new Map<string, ExistingProduct[]>();
   const fields = "sku mpn title condition price compareAtPrice";
   const [byMpn, bySku] = await Promise.all([
-    Product.find({ ...HARDWARE, mpn: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
-    Product.find({ ...HARDWARE, mpn: { $in: ["", null] }, sku: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
+    Product.find({ store: storeKey(store), mpn: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
+    Product.find({ store: storeKey(store), mpn: { $in: ["", null] }, sku: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
   ]);
   const docs = [...byMpn, ...bySku];
 
@@ -113,9 +113,9 @@ async function findByMpn(keys: string[]) {
 }
 
 /** Which of these MPNs already exist (for the pre-import check). */
-export async function checkMpns(mpns: string[]) {
+export async function checkMpns(mpns: string[], store: string) {
   const keys = [...new Set(mpns.map(mpnKey).filter(Boolean))];
-  const byKey = await findByMpn(keys);
+  const byKey = await findByMpn(keys, store);
   const existing: string[] = [];
   const ambiguous: Array<{ mpn: string; skus: string[] }> = [];
   for (const [key, list] of byKey) {
@@ -168,9 +168,9 @@ const FEED_CONDITION: Record<string, (typeof PRODUCT_CONDITIONS)[number]> = {
   used: "used",
 };
 
-async function freeValue(field: "sku" | "slug", base: string) {
+async function freeValue(field: "sku" | "slug", base: string, store: string) {
   let candidate = base;
-  for (let i = 2; await Product.exists({ [field]: candidate }); i++) candidate = `${base}-${i}`;
+  for (let i = 2; await Product.exists({ store, [field]: candidate }); i++) candidate = `${base}-${i}`;
   return candidate;
 }
 
@@ -369,13 +369,14 @@ function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingP
   }
 }
 
-export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, store: string): Promise<ImportResult> {
+export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, storeName: string): Promise<ImportResult> {
+  const store = storeKey(storeName);
   const result: ImportResult = { created: 0, updated: 0, skippedExisting: 0, notFound: [], errors: [] };
   const brands = new BrandResolver();
   const categories = new CategoryResolver();
 
   const keys = [...new Set(rows.map((r) => mpnKey(r.mpn)).filter(Boolean))];
-  const existing = await findByMpn(keys);
+  const existing = await findByMpn(keys, store);
   const seen = new Set<string>();
   const ops: AnyBulkWriteOperation[] = [];
 
@@ -422,14 +423,14 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
       }
       const { set } = await fieldsFromRow(row, brands, categories);
       if (isServerEmbassy(store)) toSeMeta(set, rawMpn);
-      const slug = await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn));
+      const slug = await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn), store);
       await Product.create(
         withSeoDefaults({
           status: "published",
           stock: 1,
           ...set,
           mpn: rawMpn,
-          sku: await freeValue("sku", rawMpn),
+          sku: await freeValue("sku", rawMpn, store),
           slug,
           store,
           type: store,
@@ -451,14 +452,14 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
 }
 
 /**
- * Throws 409 when another hardware product already uses this MPN.
+ * Throws 409 when another product of the store already uses this MPN.
  * `selfId` is the product being edited.
  */
-export async function assertMpnFree(mpn: unknown, selfId?: string) {
+export async function assertMpnFree(mpn: unknown, store: string, selfId?: string) {
   const key = mpnKey(mpn);
   if (!key) return;
   const clash = await Product.findOne({
-    ...HARDWARE,
+    store: storeKey(store),
     mpn: key,
     ...(selfId && isValidObjectId(selfId) ? { _id: { $ne: new Types.ObjectId(selfId) } } : {}),
   })
