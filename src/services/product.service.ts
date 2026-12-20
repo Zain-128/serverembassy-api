@@ -3,6 +3,7 @@ import { Brand, Category, Product, type PublishStatus } from "../models/index.js
 import { AppError, mapDoc } from "../lib/errors.js";
 import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
 import { GOOGLE_FEED_PRODUCTS } from "./product-export.service.js";
+import { storeKey } from "../lib/staff-store.js";
 import { withMirroredImages } from "./image-mirror.service.js";
 import { defaultMetaDescription, defaultMetaTitle, defaultSeMetaDescription, productUrl } from "../lib/product-seo.js";
 
@@ -75,7 +76,7 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   const limit = Math.min(100, Math.max(1, query.limit ?? 24));
   const skip = (page - 1) * limit;
 
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { store: storeKey(query.type || query.store) };
 
   if (publicOnly) {
     filter.status = "published";
@@ -84,19 +85,6 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   }
 
   const andClauses: Record<string, unknown>[] = [];
-
-  const target = query.type || query.store;
-  if (target && target.toLowerCase().trim() === "luckygirl") {
-    andClauses.push({
-      $or: [{ store: "luckygirl" }, { type: "luckygirl" }],
-    });
-  } else {
-    // Power Line / Hardware store: strictly filter out any consumer Lucky Girl items
-    andClauses.push({
-      store: { $ne: "luckygirl" },
-      type: { $ne: "luckygirl" },
-    });
-  }
 
   if (query.q) {
     const escaped = query.q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -177,16 +165,14 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
 /**
  * Lightweight listing for XML sitemaps: only slug + updatedAt, up to 5,000 per
  * page, in a stable order (_id) so pages never overlap or skip products.
- * Same visibility rules as the Power Line storefront listing (published,
- * excluding Lucky Girl items).
+ * Same products as the store's own listing (published).
  */
-export async function listSitemapProducts(query: { page?: number; limit?: number; stock?: "in" | "order" }) {
+export async function listSitemapProducts(query: { store?: string; page?: number; limit?: number; stock?: "in" | "order" }) {
   const page = Math.max(1, query.page ?? 1);
   const limit = Math.min(5000, Math.max(1, query.limit ?? 5000));
   const filter = {
+    store: storeKey(query.store),
     status: "published",
-    store: { $ne: "luckygirl" },
-    type: { $ne: "luckygirl" },
     // Server Embassy lists its own stock (the Google feed products) in a sitemap of its own.
     ...(query.stock === "in" ? { $and: [GOOGLE_FEED_PRODUCTS] } : {}),
     ...(query.stock === "order" ? { $nor: [GOOGLE_FEED_PRODUCTS] } : {}),
@@ -213,14 +199,8 @@ export async function listSitemapProducts(query: { page?: number; limit?: number
 }
 
 export async function getProductBySlug(slug: string, publicOnly = true, store?: string) {
-  const filter: Record<string, unknown> = { slug };
+  const filter: Record<string, unknown> = { store: storeKey(store), slug };
   if (publicOnly) filter.status = "published";
-  if (store && store.toLowerCase().trim() === "luckygirl") {
-    filter.$or = [{ store: "luckygirl" }, { type: "luckygirl" }];
-  } else {
-    filter.store = { $ne: "luckygirl" };
-    filter.type = { $ne: "luckygirl" };
-  }
   const doc = await Product.findOne(filter).populate(productPopulate);
   if (!doc) throw new AppError(404, "Product not found");
   return publicOnly ? forStorefront(mapProduct(doc)!, isServerEmbassy(store)) : mapProduct(doc);
@@ -233,22 +213,36 @@ export async function getProductById(id: string) {
   return mapProduct(doc);
 }
 
-export async function getProductsByIds(ids: string[], publicOnly = true, sePrices = false) {
+/** Matches products by id, or by the id they had while the stores shared one catalog. */
+export const withIds = (ids: string[]) => ({ $or: [{ _id: { $in: ids } }, { sharedId: { $in: ids } }] });
+
+/** Finds a product among `docs` by either id. */
+export function byEitherId<T extends { _id: unknown; sharedId?: unknown }>(docs: T[]): Map<string, T> {
+  const map = new Map<string, T>();
+  for (const d of docs) if (d.sharedId) map.set(String(d.sharedId), d);
+  for (const d of docs) map.set(String(d._id), d);
+  return map;
+}
+
+/** A store's published products for a cart or wishlist, under the ids it asked for. */
+export async function getProductsByIds(ids: string[], store?: string) {
   const validIds = ids.filter((id) => isValidObjectId(id));
   if (!validIds.length) return [];
-  const filter: Record<string, unknown> = { _id: { $in: validIds } };
-  if (publicOnly) filter.status = "published";
-  const docs = await Product.find(filter).populate(productPopulate);
-  return docs.map((d) => (publicOnly ? forStorefront(mapProduct(d)!, sePrices) : mapProduct(d)!));
+  const docs = await Product.find({ store: storeKey(store), status: "published", ...withIds(validIds) }).populate(productPopulate);
+  const byId = byEitherId(docs);
+  return [...new Set(validIds)].flatMap((id) => {
+    const doc = byId.get(id);
+    return doc ? [{ ...forStorefront(mapProduct(doc)!, isServerEmbassy(store)), id }] : [];
+  });
 }
 
 /** Fills an empty meta title, meta description and product link for a new product. */
 export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
-  const src = data as { title?: string; mpn?: string; sku?: string; condition?: string; warranty?: string; slug?: string };
+  const src = data as { title?: string; mpn?: string; sku?: string; condition?: string; warranty?: string; slug?: string; store?: string };
   const out: Record<string, unknown> = { ...data };
   if (!String(out.metaTitle ?? "").trim()) out.metaTitle = defaultMetaTitle(src);
   if (!String(out.metaDescription ?? "").trim()) out.metaDescription = defaultMetaDescription(src);
-  if (!String(out.link ?? "").trim() && src.slug) out.link = productUrl(src.slug, "serverembassy");
+  if (!String(out.link ?? "").trim() && src.slug) out.link = productUrl(src.slug, src.store ?? "serverembassy");
   return out as T;
 }
 

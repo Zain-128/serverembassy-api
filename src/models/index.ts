@@ -118,6 +118,9 @@ const categorySchema = new Schema(
   { timestamps: true },
 );
 
+/** Stores with products, coupons and banners of their own. */
+export const PRODUCT_STORES = ["serverembassy", "powerline", "luckygirl"] as const;
+
 const productImageSchema = new Schema(
   {
     url: { type: String, required: true },
@@ -134,10 +137,10 @@ const productImageSchema = new Schema(
 
 const productSchema = new Schema(
   {
-    sku: { type: String, required: true, unique: true, index: true },
+    sku: { type: String, required: true },
     /** Short numeric product ID (1, 2, 3 …), the "id" column of exports and the Google feed. */
     productNo: { type: Number, default: null },
-    slug: { type: String, required: true, unique: true, index: true },
+    slug: { type: String, required: true },
     title: { type: String, required: true, index: true },
     brandId: { type: Schema.Types.ObjectId, ref: "Brand", required: true, index: true },
     categoryId: { type: Schema.Types.ObjectId, ref: "Category", required: true, index: true },
@@ -188,15 +191,25 @@ const productSchema = new Schema(
     customLabel0: { type: String, default: "" },
     shipping: { type: String, default: "" },
     tax: { type: String, default: "" },
-    store: { type: String, default: "powerline", index: true },
-    type: { type: String, default: "powerline", index: true },
+    /** The store this product belongs to. Each store has products of its own, so the same part is one record per store. */
+    store: { type: String, enum: PRODUCT_STORES, default: "powerline" },
+    type: { type: String, default: "powerline" },
+    /** Id the product had while the stores shared one catalog; old carts, wishlists and orders still name it. */
+    sharedId: { type: Schema.Types.ObjectId },
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storeproducts" },
 );
 
+productSchema.index({ store: 1, sku: 1 }, { unique: true });
+productSchema.index({ store: 1, slug: 1 }, { unique: true });
+productSchema.index({ store: 1, _id: 1 });
+productSchema.index({ store: 1, gmc: 1 });
+productSchema.index({ store: 1, price: 1, _id: -1 });
+productSchema.index({ store: 1, sePrice: 1, _id: -1 });
+productSchema.index({ sharedId: 1 }, { sparse: true });
 productSchema.index({ title: "text", sku: "text", description: "text" });
 productSchema.index({ status: 1, featured: 1, createdAt: -1 });
-productSchema.index({ productNo: 1 }, { unique: true, partialFilterExpression: { productNo: { $type: "number" } } });
+productSchema.index({ store: 1, productNo: 1 }, { unique: true, partialFilterExpression: { productNo: { $type: "number" } } });
 /** Every new product gets the next short number (counter "productNo"). */
 productSchema.pre("save", async function () {
   if (!this.isNew || typeof this.productNo === "number") return;
@@ -208,10 +221,11 @@ productSchema.pre("save", async function () {
   this.productNo = (counter as unknown as { seq: number }).seq;
 });
 // Case-insensitive MPN lookups (bulk import, duplicate checks).
-productSchema.index({ mpn: 1 }, { name: "mpn_ci", collation: { locale: "en", strength: 2 } });
+productSchema.index({ store: 1, mpn: 1 }, { name: "store_mpn_ci", collation: { locale: "en", strength: 2 } });
 
 const bannerSchema = new Schema(
   {
+    store: { type: String, enum: PRODUCT_STORES, default: "powerline", index: true },
     title: { type: String, required: true },
     subtitle: { type: String, default: "" },
     ctaLabel: { type: String, default: "Shop Now" },
@@ -223,7 +237,7 @@ const bannerSchema = new Schema(
     startsAt: Date,
     endsAt: Date,
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storebanners" },
 );
 
 const blogFaqSchema = new Schema(
@@ -414,7 +428,8 @@ const contactMessageSchema = new Schema(
 
 const couponSchema = new Schema(
   {
-    code: { type: String, required: true, unique: true, uppercase: true, trim: true, index: true },
+    store: { type: String, enum: PRODUCT_STORES, default: "powerline" },
+    code: { type: String, required: true, uppercase: true, trim: true },
     type: { type: String, enum: COUPON_TYPES, default: "percent", required: true },
     value: { type: Number, required: true, min: 0 },
     minSubtotal: { type: Number, default: 0, min: 0 },
@@ -424,8 +439,9 @@ const couponSchema = new Schema(
     usedCount: { type: Number, default: 0, min: 0 },
     active: { type: Boolean, default: true, index: true },
   },
-  { timestamps: true },
+  { timestamps: true, collection: "storecoupons" },
 );
+couponSchema.index({ store: 1, code: 1 }, { unique: true });
 
 const counterSchema = new Schema({
   _id: { type: String, required: true },
@@ -471,8 +487,8 @@ export const StoreSettings = model("StoreSettings", storeSettingsSchema);
 export const Brand = model("Brand", brandSchema);
 export const Category = model("Category", categorySchema);
 // Catalog pages: newest first, deep pages included.
-productSchema.index({ createdAt: -1, _id: -1 });
-productSchema.index({ categoryId: 1, createdAt: -1, _id: -1 });
+productSchema.index({ store: 1, createdAt: -1, _id: -1 });
+productSchema.index({ store: 1, categoryId: 1, createdAt: -1, _id: -1 });
 export const Product = model("Product", productSchema);
 export const Banner = model("Banner", bannerSchema);
 export const CmsPage = model("CmsPage", cmsPageSchema);

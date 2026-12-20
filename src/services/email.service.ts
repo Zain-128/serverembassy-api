@@ -761,7 +761,7 @@ export async function findQuotedProduct(partNumber?: string): Promise<QuotedProd
   if (!pn || pn.length > 80 || /^(PO#|CFG-|B2B )/i.test(pn)) return null;
   try {
     const rx = new RegExp(`^${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
-    const p = await Product.findOne({ $or: [{ sku: rx }, { mpn: rx }], status: "published" })
+    const p = await Product.findOne({ store: "serverembassy", $or: [{ sku: rx }, { mpn: rx }], status: "published" })
       .select("title sku slug images price sePrice condition stock")
       .lean();
     if (!p) return null;

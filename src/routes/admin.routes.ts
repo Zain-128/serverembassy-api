@@ -21,7 +21,7 @@ import { seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 import * as seoService from "../services/seo.service.js";
 import * as sePricing from "../services/se-pricing.service.js";
 import * as staffService from "../services/staff.service.js";
-import { keepToStore, storeOf } from "../lib/staff-store.js";
+import { keepToStore, storeKey, storeOf } from "../lib/staff-store.js";
 import { PERMISSIONS, allowsRoute, isFullAdmin, permissionsOf } from "../lib/permissions.js";
 import * as uploadService from "../services/upload.service.js";
 import * as productExport from "../services/product-export.service.js";
@@ -112,9 +112,11 @@ router.get("/dashboard", async (req, res, next) => {
   }
 });
 
+/** The signed-in account's store (keepToStore sets the header). */
+const adminStore = (req: Request) => storeKey(req.headers["x-store-origin"]);
 const isSeAdmin = (req: Request) => sePricing.isServerEmbassy(req.headers["x-store-origin"]);
 
-/** Server Embassy staff edit that store's own meta title and description; Power Line's stay as they are. */
+/** Server Embassy keeps staff-written meta texts in fields of their own, so an empty one follows the product title. */
 function ownMeta(req: Request, body: Record<string, unknown>) {
   if (!isSeAdmin(req)) return body;
   const { metaTitle, metaDescription, ...rest } = body;
@@ -278,8 +280,8 @@ router.post(
   async (req, res, next) => {
     try {
       const { dealEndsAt, ...rest } = req.body;
-      const store = rest.type || rest.store || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "powerline";
-      await productImport.assertMpnFree(rest.mpn);
+      const store = adminStore(req);
+      await productImport.assertMpnFree(rest.mpn, store);
       const product = await productService.createProduct({
         ...ownMeta(req, rest),
         store,
@@ -299,11 +301,12 @@ router.patch(
   validateBody(productBody.partial()),
   async (req, res, next) => {
     try {
-      const { dealEndsAt, ...rest } = req.body;
+      // A product never moves to another store.
+      const { dealEndsAt, store: _store, type: _type, ...rest } = req.body;
       if (rest.mpn !== undefined) {
         const current = await productService.getProductById(req.params.id as string);
         if (productImport.mpnKey((current as { mpn?: string } | null)?.mpn) !== productImport.mpnKey(rest.mpn)) {
-          await productImport.assertMpnFree(rest.mpn, req.params.id as string);
+          await productImport.assertMpnFree(rest.mpn, adminStore(req), req.params.id as string);
         }
       }
       const product = await productService.updateProduct(req.params.id as string, {
@@ -366,7 +369,7 @@ router.post(
       const stamp = new Date().toISOString().slice(0, 10);
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="products-${stamp}.csv"`);
-      await productExport.exportProductsCsv(req.body, (chunk) => res.write(chunk));
+      await productExport.exportProductsCsv({ ...req.body, store: adminStore(req) }, (chunk) => res.write(chunk));
       res.end();
     } catch (e) {
       if (res.headersSent) return res.end();
@@ -418,8 +421,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      const store = (req.query.type as string) || (req.query.store as string) || (req.headers["x-store-type"] as string) || (req.headers["x-store-origin"] as string) || "serverembassy";
-      res.json(await productImport.importProducts(req.body.rows, req.body.mode, store));
+      res.json(await productImport.importProducts(req.body.rows, req.body.mode, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -433,7 +435,7 @@ router.post(
   validateBody(z.object({ mpns: z.array(z.string().max(200)).max(5000) })),
   async (req, res, next) => {
     try {
-      res.json(await productImport.checkMpns(req.body.mpns));
+      res.json(await productImport.checkMpns(req.body.mpns, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -812,9 +814,9 @@ router.patch(
   },
 );
 
-router.get("/banners", async (_req, res, next) => {
+router.get("/banners", async (req, res, next) => {
   try {
-    res.json(await catalogService.listBanners());
+    res.json(await catalogService.listBanners(adminStore(req)));
   } catch (e) {
     next(e);
   }
@@ -837,7 +839,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      res.status(201).json(await catalogService.createBanner(req.body));
+      res.status(201).json(await catalogService.createBanner(req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -850,7 +852,7 @@ router.patch(
   validateBody(bannerBody),
   async (req, res, next) => {
     try {
-      res.json(await catalogService.updateBanner(req.params.id as string, req.body));
+      res.json(await catalogService.updateBanner(req.params.id as string, req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -862,7 +864,7 @@ router.delete(
   requireStaff(["super_admin", "admin", "content"]),
   async (req, res, next) => {
     try {
-      await catalogService.deleteBanner(req.params.id as string);
+      await catalogService.deleteBanner(req.params.id as string, adminStore(req));
       res.status(204).send();
     } catch (e) {
       next(e);
@@ -1079,9 +1081,9 @@ router.delete("/blog/:id", blogEditors, async (req, res, next) => {
   }
 });
 
-router.get("/coupons", async (_req, res, next) => {
+router.get("/coupons", async (req, res, next) => {
   try {
-    res.json(await couponService.listCoupons());
+    res.json(await couponService.listCoupons(adminStore(req)));
   } catch (e) {
     next(e);
   }
@@ -1104,7 +1106,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      res.status(201).json(await couponService.createCoupon(req.body));
+      res.status(201).json(await couponService.createCoupon(req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -1128,7 +1130,7 @@ router.patch(
   ),
   async (req, res, next) => {
     try {
-      res.json(await couponService.updateCoupon(req.params.id as string, req.body));
+      res.json(await couponService.updateCoupon(req.params.id as string, req.body, adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -1140,7 +1142,7 @@ router.delete(
   requireStaff(["super_admin", "admin", "catalog"]),
   async (req, res, next) => {
     try {
-      await couponService.deleteCoupon(req.params.id as string);
+      await couponService.deleteCoupon(req.params.id as string, adminStore(req));
       res.status(204).send();
     } catch (e) {
       next(e);

@@ -22,13 +22,15 @@ export function storeNamed(value: unknown): StaffStore | null {
   return null;
 }
 
+/** The store whose products, coupons and banners a request is about; Power Line's when it names none. */
+export const storeKey = (value?: unknown): StaffStore => storeNamed(value) ?? "powerline";
+
 /** True when the admin panel a request comes from is another store's. */
 export const barredFrom = (user: { store?: string | null }, admin?: unknown) => Boolean(admin) && storeNamed(admin) !== storeOf(user);
 
 /** Sections only Server Embassy has. */
 const SERVER_EMBASSY_ONLY = /^\/(mail|seo|pricing|documents|reviews|analytics|blog)(\/|$)/i;
 const RECORDS: Record<string, Model<any>> = { orders: Order, quotes: Quote, customers: Customer, messages: ContactMessage };
-const LUCKY = { $or: [{ store: "luckygirl" }, { type: "luckygirl" }] };
 
 /** Pins an authenticated admin request to the account's own store. */
 export async function keepToStore(req: Request, store: StaffStore) {
@@ -51,9 +53,7 @@ export async function keepToStore(req: Request, store: StaffStore) {
   const name = (section ?? "").toLowerCase();
   if (RECORDS[name] && id && isValidObjectId(id) && !(await RECORDS[name].exists({ _id: id, store }))) throw new AppError(404, "Not found");
   if (name === "products") {
-    // Server Embassy and Power Line sell one hardware catalog; Glossy Scoop's is its own.
     const ids = [id, ...(Array.isArray(body?.ids) ? (body.ids as unknown[]) : [])].filter((x): x is string => typeof x === "string" && isValidObjectId(x));
-    const foreign = store === "luckygirl" ? { store: { $ne: "luckygirl" }, type: { $ne: "luckygirl" } } : LUCKY;
-    if (ids.length && (await Product.exists({ _id: { $in: ids }, ...foreign }))) throw new AppError(404, "Product not found");
+    if (ids.length && (await Product.exists({ _id: { $in: ids }, store: { $ne: store } }))) throw new AppError(404, "Product not found");
   }
 }

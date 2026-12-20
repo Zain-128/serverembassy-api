@@ -1,3 +1,5 @@
+import { storeKey } from "../lib/staff-store.js";
+import { byEitherId, withIds } from "./product.service.js";
 import { Types, isValidObjectId } from "mongoose";
 import {
   Counter,
@@ -153,14 +155,14 @@ export async function createOrder(input: CheckoutInput) {
     .filter((s): s is string => Boolean(s));
 
   const orConditions: Record<string, unknown>[] = [];
-  if (mongoIds.length) orConditions.push({ _id: { $in: mongoIds } });
+  if (mongoIds.length) orConditions.push(withIds(mongoIds));
   if (skus.length) orConditions.push({ sku: { $in: skus } });
 
   const products = orConditions.length
-    ? await Product.find({ status: "published", $or: orConditions })
+    ? await Product.find({ store: storeKey(storeType), status: "published", $or: orConditions })
     : [];
 
-  const productById = new Map(products.map((p) => [String(p._id), p]));
+  const productById = byEitherId(products);
   const productBySku = new Map(products.map((p) => [p.sku.toLowerCase(), p]));
 
   // STRICT MULTI-TENANT & PAYMENT METHOD ENFORCEMENT:
@@ -266,7 +268,7 @@ export async function createOrder(input: CheckoutInput) {
 
   let discount = 0;
   if (input.couponCode) {
-    const validated = await couponService.validateCoupon(input.couponCode, subtotal);
+    const validated = await couponService.validateCoupon(input.couponCode, subtotal, storeType);
     discount = validated.discount;
   }
   const tax = (subtotal - discount) * taxRate;
@@ -277,18 +279,15 @@ export async function createOrder(input: CheckoutInput) {
   let squareChargedCents = 0;
 
   try {
-    for (const item of input.items) {
-      if (item.productId && isValidObjectId(item.productId) && productById.has(String(item.productId))) {
-        const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
-        const result = await Product.updateOne(
-          { _id: item.productId, status: "published", stock: { $gte: qty } },
-          { $inc: { stock: -qty } },
-        );
-        if (result.modifiedCount === 0) {
-          throw new AppError(400, `Insufficient stock for ${productById.get(String(item.productId))?.sku ?? item.productId}`);
-        }
-        decremented.set(String(item.productId), (decremented.get(String(item.productId)) ?? 0) + qty);
-      }
+    for (const [i, { productId, sku, qty }] of lineItems.entries()) {
+      // Items named by SKU alone (Glossy Scoop's checkout) don't count down stock.
+      if (!productById.has(String(input.items[i].productId ?? ""))) continue;
+      const result = await Product.updateOne(
+        { _id: productId, status: "published", stock: { $gte: qty } },
+        { $inc: { stock: -qty } },
+      );
+      if (result.modifiedCount === 0) throw new AppError(400, `Insufficient stock for ${sku}`);
+      decremented.set(String(productId), (decremented.get(String(productId)) ?? 0) + qty);
     }
 
     const expectedAmountInCents = Math.round(total * 100);
@@ -398,7 +397,7 @@ export async function createOrder(input: CheckoutInput) {
       }
     }
 
-    if (input.couponCode) await couponService.redeemCoupon(input.couponCode);
+    if (input.couponCode) await couponService.redeemCoupon(input.couponCode, storeType);
 
     // Asynchronously dispatch email notifications (receipt to customer, alert to operations)
     sendOrderAlert(order as any).catch((mailErr) => {
@@ -487,9 +486,9 @@ export async function getOrder(id: string) {
   // Attach each product's current slug so the admin can link to its storefront page.
   const ids = (order.items ?? []).map((i) => String(i.productId ?? "")).filter(isValidObjectId);
   if (ids.length) {
-    const products = await Product.find({ _id: { $in: ids } }, { slug: 1 }).lean();
-    const slugById = new Map(products.map((p) => [String(p._id), p.slug as string]));
-    order.items = (order.items ?? []).map((i) => ({ ...i, productSlug: slugById.get(String(i.productId)) ?? "" }));
+    const products = await Product.find({ store: storeKey((order as { store?: string }).store), ...withIds(ids) }, { slug: 1, sharedId: 1 }).lean();
+    const productById = byEitherId(products);
+    order.items = (order.items ?? []).map((i) => ({ ...i, productSlug: productById.get(String(i.productId))?.slug ?? "" }));
   }
   return order;
 }

@@ -13,6 +13,7 @@ import { validateBody } from "../middleware/validate.js";
 import { customerIdOf } from "../middleware/auth.js";
 import { generateSignedUrl, verifySignedUrl } from "../lib/signedUrl.js";
 import { AppError } from "../lib/errors.js";
+import { byEitherId, withIds } from "../services/product.service.js";
 import { isServerEmbassy, seUnitPrice } from "../services/se-pricing.service.js";
 
 const router = Router();
@@ -67,13 +68,13 @@ router.post(
         .filter(Boolean);
 
       const orConditions: Record<string, unknown>[] = [];
-      if (mongoIds.length) orConditions.push({ _id: { $in: mongoIds } });
+      if (mongoIds.length) orConditions.push(withIds(mongoIds));
       if (skus.length) orConditions.push({ sku: { $in: skus } });
 
       const products = orConditions.length
-        ? await Product.find({ status: "published", $or: orConditions })
+        ? await Product.find({ store: storeId, status: "published", $or: orConditions })
         : [];
-      const productById = new Map(products.map((p) => [String(p._id), p]));
+      const productById = byEitherId(products);
       const productBySku = new Map(products.map((p) => [p.sku.toLowerCase(), p]));
 
       let subtotal = 0;
