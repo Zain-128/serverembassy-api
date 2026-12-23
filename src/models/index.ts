@@ -219,8 +219,9 @@ productSchema.index({ sharedId: 1 }, { sparse: true });
 productSchema.index({ title: "text", sku: "text", description: "text" });
 productSchema.index({ status: 1, featured: 1, createdAt: -1 });
 productSchema.index({ store: 1, productNo: 1 }, { unique: true, partialFilterExpression: { productNo: { $type: "number" } } });
-/** Server Embassy's product numbers have six digits: 100001 and up. */
+/** Server Embassy's product numbers have four to six digits; new ones get six (100001 and up). */
 export const SE_PRODUCT_NO_FLOOR = 100000;
+const SE_PRODUCT_NO_MAX = 999999;
 /** Every new product gets the next short number: Server Embassy's from its own counter, the others' from "productNo". */
 productSchema.pre("save", async function () {
   if (!this.isNew || typeof this.productNo === "number") return;
@@ -229,7 +230,9 @@ productSchema.pre("save", async function () {
   const key = se ? "productNo_serverembassy" : "productNo";
   if (se) await Counter.updateOne({ _id: key }, { $max: { seq: SE_PRODUCT_NO_FLOOR } }, { upsert: true });
   const counter = await Counter.findOneAndUpdate({ _id: key }, { $inc: { seq: 1 } }, { new: true, upsert: true });
-  this.productNo = (counter as unknown as { seq: number }).seq;
+  const next = (counter as unknown as { seq: number }).seq;
+  if (se && next > SE_PRODUCT_NO_MAX) throw new Error("Server Embassy has used every six-digit product number");
+  this.productNo = next;
 });
 // Case-insensitive MPN lookups (bulk import, duplicate checks).
 productSchema.index({ store: 1, mpn: 1 }, { name: "store_mpn_ci", collation: { locale: "en", strength: 2 } });
