@@ -639,15 +639,23 @@ export function renderOrderStatusEmail(input: OrderStatusEmailInput, text: MailT
     : "";
 
   const brand = escapeHtml(storeName.toUpperCase());
+  // Server Embassy's shipping emails: a moving truck (animated GIF, which every mail app shows).
+  const onTheWay = !isPowerlineStore(input.store, input.type) && (input.status === "dispatched" || input.status === "shipped");
+  const fedex = /fedex/i.test(s?.carrier ?? "");
+  const truckHtml = onTheWay
+    ? `<img src="${site}/email/shipping-truck${fedex ? "-fedex" : ""}.gif" width="540" alt="${fedex ? "Your order is on its way with FedEx" : "Your order is on its way"}" style="display:block;width:100%;max-width:540px;height:auto;border:0;border-radius:8px;margin:22px 0 0">`
+    : "";
+  const kicker = `${onTheWay ? "🚚 " : ""}${escapeHtml(style.kicker)}`;
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f1f5f9">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#172033"><tr><td align="center" style="padding:24px 10px">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
 <tr><td align="center" style="background:#142238;color:#ffffff;padding:26px"><strong style="font-size:23px;letter-spacing:2px">${brand}</strong><div style="font-size:11px;color:#cbd5e1;margin-top:8px;letter-spacing:2px">ORDER NOTIFICATION</div></td></tr>
 <tr><td style="height:5px;line-height:5px;font-size:0;background:${style.accent}">&nbsp;</td></tr>
 <tr><td style="padding:30px">
-<div style="font-size:12px;font-weight:bold;color:${style.accent};letter-spacing:1.5px;text-transform:uppercase">${escapeHtml(style.kicker)}</div>
+<div style="font-size:12px;font-weight:bold;color:${style.accent};letter-spacing:1.5px;text-transform:uppercase">${kicker}</div>
 <h1 style="font-size:28px;line-height:1.2;margin:10px 0 8px;color:#172033">${text.heading ? escapeHtml(text.heading) : copy.heading}</h1>
 <div style="color:#64748b;font-size:14px">Order #${orderNo}</div>
+${truckHtml}
 <p style="margin:28px 0 0;font-size:15px">Dear ${name},</p>
 ${text.body ? textToHtml(text.body) : `<p style="font-size:15px;line-height:1.7;color:#475569">${copy.body}</p>`}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin:24px 0"><tr><td style="padding:18px"><strong style="font-size:15px">Order summary</strong><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size:14px;margin-top:12px">${rowsHtml}</table></td></tr></table>
@@ -658,7 +666,7 @@ ${noteHtml}
 <tr><td align="center" style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:22px;color:#64748b;font-size:12px;line-height:1.7">${escapeHtml(storeName)} · <a href="${site}" style="color:#475569">Visit website</a><br>© ${new Date().getFullYear()} ${escapeHtml(storeName)}. This is an automated order notification.</td></tr>
 </table></td></tr></table></body></html>`;
 
-  return { subject: text.subject || `${copy.subject} · Order #${input.orderNumber}`, html };
+  return { subject: text.subject || `${onTheWay ? "🚚 " : ""}${copy.subject} · Order #${input.orderNumber}`, html };
 }
 
 /** Send one email with the store's SMTP settings. False when SMTP is not configured or sending fails. */
