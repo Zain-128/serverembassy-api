@@ -3,6 +3,7 @@ import { createApp } from "./app.js";
 import { env } from "./config/env.js";
 import { mirrorPendingInBackground } from "./services/image-mirror.service.js";
 import { repriceSeProductsInBackground } from "./services/se-pricing.service.js";
+import { rebuildFeedsOnProductChanges } from "./services/feed.service.js";
 
 const app = createApp();
 
@@ -13,6 +14,8 @@ async function start() {
   });
   // Copy any product images that still link to other sites (older products, failed retries).
   if (env.NODE_ENV === "production") setTimeout(mirrorPendingInBackground, 30_000);
+  // The Google Merchant feed follows product changes within a minute or two.
+  rebuildFeedsOnProductChanges();
   // Catches up Server Embassy prices (also fills them the first time).
   repriceSeProductsInBackground();
 }

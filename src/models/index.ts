@@ -1,4 +1,5 @@
 import { Schema, model, type InferSchemaType, Types } from "mongoose";
+import { productsChanged } from "../lib/catalog-events.js";
 
 export const STAFF_ROLES = [
   "super_admin",
@@ -239,6 +240,11 @@ productSchema.index({ store: 1, productNo: 1 }, { unique: true, partialFilterExp
 export const SE_PRODUCT_NO_FLOOR = 100000;
 const SE_PRODUCT_NO_MAX = 999999;
 /** Every new product gets the next short number: Server Embassy's from its own counter, the others' from "productNo". */
+// Any product write: the API rebuilds the Google feed shortly after (services/feed.service).
+for (const op of ["save", "insertMany", "updateOne", "updateMany", "findOneAndUpdate", "findOneAndDelete", "deleteOne", "deleteMany", "bulkWrite"] as const) {
+  productSchema.post(op as "save", () => productsChanged());
+}
+
 productSchema.pre("save", async function () {
   if (!this.isNew || typeof this.productNo === "number") return;
   const Counter = model("Counter");

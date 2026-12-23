@@ -38,6 +38,7 @@ import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
 import type { StaffRole } from "../models/index.js";
+import { assertBulkFeedReady, assertFeedReady, feedIssues } from "../services/gmc-check.service.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
 const router = Router();
@@ -130,7 +131,14 @@ function ownMeta(req: Request, body: Record<string, unknown>) {
 function adminView<T>(req: Request, product: T): T {
   if (!product || !isSeAdmin(req)) return product;
   const p = product as Parameters<typeof seMetaTitleOf>[0] & Parameters<typeof seMetaDescriptionOf>[0];
-  return { ...product, metaTitle: seMetaTitleOf(p), metaDescription: seMetaDescriptionOf(p) };
+  const gmc = (product as { gmc?: boolean }).gmc === true;
+  return {
+    ...product,
+    metaTitle: seMetaTitleOf(p),
+    metaDescription: seMetaDescriptionOf(p),
+    // Ticked for the Google feed but left out of it until these are filled in.
+    feedIssues: gmc ? feedIssues(product as Parameters<typeof feedIssues>[0]) : [],
+  };
 }
 
 const productBody = z.object({
@@ -231,6 +239,7 @@ const adminListQuery = z.object({
 
 const productListQuery = adminListQuery.extend({
   status: z.enum(PUBLISH_STATUSES).optional(),
+  feedBlocked: z.enum(["1", "true"]).optional(),
   categorySlug: z.string().optional(),
   brandSlug: z.string().optional(),
 });
@@ -256,6 +265,7 @@ router.get(
           brandSlug: q.brandSlug,
           store: target,
           type: target,
+          feedBlocked: Boolean(q.feedBlocked),
         },
         false,
       );
@@ -282,6 +292,7 @@ router.post(
     try {
       const { dealEndsAt, ...rest } = req.body;
       const store = adminStore(req);
+      assertFeedReady(store, rest);
       await productImport.assertMpnFree(rest.mpn, store);
       const product = await productService.createProduct({
         ...ownMeta(req, rest),
@@ -304,6 +315,11 @@ router.patch(
     try {
       // A product never moves to another store.
       const { dealEndsAt, store: _store, type: _type, ...rest } = req.body;
+      // Ticking the feed needs a price and an image; one already ticked may be fixed bit by bit.
+      if (rest.gmc === true) {
+        const now = (await productService.getProductById(req.params.id as string)) as Record<string, unknown>;
+        if (now?.gmc !== true) assertFeedReady(now?.store, { price: now?.price, images: now?.images, ...rest });
+      }
       if (rest.mpn !== undefined) {
         const current = await productService.getProductById(req.params.id as string);
         if (productImport.mpnKey((current as { mpn?: string } | null)?.mpn) !== productImport.mpnKey(rest.mpn)) {
@@ -469,6 +485,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
+      if (req.body.set.gmc === true) await assertBulkFeedReady(adminStore(req), req.body.ids, req.body.set.price);
       res.json(await productImport.bulkEditProducts(req.body.ids, req.body.set, adminStore(req)));
     } catch (e) {
       next(e);
