@@ -219,14 +219,16 @@ productSchema.index({ sharedId: 1 }, { sparse: true });
 productSchema.index({ title: "text", sku: "text", description: "text" });
 productSchema.index({ status: 1, featured: 1, createdAt: -1 });
 productSchema.index({ store: 1, productNo: 1 }, { unique: true, partialFilterExpression: { productNo: { $type: "number" } } });
-/** Every new product gets the next short number (counter "productNo"). */
+/** Server Embassy's product numbers have six digits: 100001 and up. */
+export const SE_PRODUCT_NO_FLOOR = 100000;
+/** Every new product gets the next short number: Server Embassy's from its own counter, the others' from "productNo". */
 productSchema.pre("save", async function () {
   if (!this.isNew || typeof this.productNo === "number") return;
-  const counter = await model("Counter").findOneAndUpdate(
-    { _id: "productNo" },
-    { $inc: { seq: 1 } },
-    { new: true, upsert: true },
-  );
+  const Counter = model("Counter");
+  const se = this.store === "serverembassy";
+  const key = se ? "productNo_serverembassy" : "productNo";
+  if (se) await Counter.updateOne({ _id: key }, { $max: { seq: SE_PRODUCT_NO_FLOOR } }, { upsert: true });
+  const counter = await Counter.findOneAndUpdate({ _id: key }, { $inc: { seq: 1 } }, { new: true, upsert: true });
   this.productNo = (counter as unknown as { seq: number }).seq;
 });
 // Case-insensitive MPN lookups (bulk import, duplicate checks).
