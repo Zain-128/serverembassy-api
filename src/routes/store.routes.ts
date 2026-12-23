@@ -12,6 +12,7 @@ import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy, publicCategory } from "../services/se-pricing.service.js";
 import * as analyticsService from "../services/analytics.service.js";
 import * as reviewService from "../services/review.service.js";
+import { newAddress } from "../services/legacy-redirect.service.js";
 import { validateQuery, validateBody } from "../middleware/validate.js";
 import { requireAuth, requireCustomer } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
@@ -138,6 +139,19 @@ router.post(
     }
   },
 );
+
+/** Server Embassy only: where an address of the old site now lives (404 when nowhere). */
+router.get("/legacy-redirect", async (req, res, next) => {
+  try {
+    const path = typeof req.query.path === "string" ? req.query.path : "";
+    const to = storeFrom(req) === "serverembassy" && path ? await newAddress(path) : null;
+    res.set("Cache-Control", "public, max-age=600");
+    if (!to) return void res.status(404).json({ error: "Not found" });
+    res.json({ to });
+  } catch (e) {
+    next(e);
+  }
+});
 
 router.get("/products/:slug", async (req, res, next) => {
   try {
