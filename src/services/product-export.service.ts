@@ -2,7 +2,7 @@ import { Types, isValidObjectId } from "mongoose";
 import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { storeKey } from "../lib/staff-store.js";
-import { isServerEmbassy } from "./se-pricing.service.js";
+import { isServerEmbassy, seInStock } from "./se-pricing.service.js";
 import { FEED_READY } from "./gmc-check.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
@@ -205,7 +205,8 @@ export async function exportProductsCsv(
       .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
       .map((i) => i.url)
       .filter(Boolean);
-    const inStock = p.status === "published" && Number(p.stock) > 0;
+    // Server Embassy: every priced product is in stock (as on the storefront); elsewhere the count decides.
+    const inStock = p.status === "published" && (sePriced ? seInStock(p) : Number(p.stock) > 0);
     const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty };
     const row: Record<Column, unknown> = {
       id: p.productNo ?? String(p._id),

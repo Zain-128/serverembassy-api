@@ -54,6 +54,10 @@ export type ProductListQuery = {
   minPrice?: number;
   maxPrice?: number;
   inStock?: boolean;
+  /** Only products that are not in stock (the opposite of inStock). */
+  outOfStock?: boolean;
+  /** "new" or "refurbished" (certified refurbished). */
+  condition?: "new" | "refurbished";
   featured?: boolean;
   deal?: boolean;
   status?: PublishStatus;
@@ -134,11 +138,17 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
     filter[priceField] = range;
   }
 
-  if (query.inStock) {
-    filter.stock = { $gt: 0 };
-    // On Server Embassy only the Google feed products are our own stock.
-    if (query.sePrices) filter.gmc = true;
+  // Server Embassy: a priced product is in stock (se-pricing seInStock); elsewhere the count decides.
+  if (query.inStock && !query.outOfStock) {
+    if (query.sePrices) filter.sePrice = { ...(filter.sePrice as object), $gt: 0 };
+    else filter.stock = { $gt: 0 };
+  } else if (query.outOfStock && !query.inStock) {
+    if (query.sePrices) andClauses.push({ $or: [{ sePrice: { $exists: false } }, { sePrice: { $not: { $gt: 0 } } }] });
+    else filter.stock = { $not: { $gt: 0 } };
   }
+  if (query.condition === "new") filter.condition = "new";
+  else if (query.condition === "refurbished") filter.condition = "certified_refurbished";
+  if (andClauses.length > 0) filter.$and = andClauses;
   if (query.featured) filter.featured = true;
   if (query.deal) filter.isDeal = true;
 

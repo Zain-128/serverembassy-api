@@ -21,7 +21,7 @@ import * as fedexService from "./fedex.service.js";
 import { sendOrderAlert, sendOrderStatusEmail, sendQuoteAlert } from "./email.service.js";
 import { carrierTrackingUrl, initialOrderStatus, orderStatusLabel } from "../lib/orderStatus.js";
 import { createHmac } from "node:crypto";
-import { seUnitPrice } from "./se-pricing.service.js";
+import { seInStock, seUnitPrice } from "./se-pricing.service.js";
 
 const ORDER_NUMBER_BASE = 1000;
 
@@ -286,7 +286,11 @@ export async function createOrder(input: CheckoutInput) {
         { _id: productId, status: "published", stock: { $gte: qty } },
         { $inc: { stock: -qty } },
       );
-      if (result.modifiedCount === 0) throw new AppError(400, `Insufficient stock for ${sku}`);
+      if (result.modifiedCount === 0) {
+        // Server Embassy sells every priced product (it orders in what it lacks): no count to take.
+        if (storeType === "serverembassy" && seInStock(productById.get(String(input.items[i].productId)) ?? {})) continue;
+        throw new AppError(400, `Insufficient stock for ${sku}`);
+      }
       decremented.set(String(productId), (decremented.get(String(productId)) ?? 0) + qty);
     }
 
