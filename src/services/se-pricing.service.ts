@@ -153,8 +153,8 @@ export function withSePrices<T extends Record<string, unknown>>(p: T): T {
     metaTitle: seMetaTitleOf({ ...rest, seMetaTitle }),
     metaDescription: seMetaDescriptionOf({ ...rest, seMetaDescription }),
   };
-  // Only Google feed products are our own stock; the rest are ordered from suppliers.
-  if (!rest.gmc) out.stock = 0;
+  // Every priced product is in stock on Server Embassy (we order it in); unpriced ones are on quote.
+  out.stock = seInStock({ sePrice }) ? Math.max(Number(rest.stock) || 0, 1) : 0;
   if (typeof seCompareAtPrice === "number" && seCompareAtPrice > 0) out.compareAtPrice = seCompareAtPrice;
   else delete out.compareAtPrice;
   return out as T;
@@ -176,6 +176,9 @@ export function publicCategory<T extends Record<string, unknown>>(c: T): T {
   if (Array.isArray(rest.children)) rest.children = (rest.children as Record<string, unknown>[]).map(publicCategory);
   return rest as T;
 }
+
+/** Server Embassy: a product with a selling price is in stock, whatever its stock count. */
+export const seInStock = (p: { sePrice?: unknown }) => typeof p.sePrice === "number" && p.sePrice > 0;
 
 /** What one product sells for on Server Embassy (its cost until it is first priced). */
 export const seUnitPrice = (p: { price?: number | null; sePrice?: number | null }) =>
