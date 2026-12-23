@@ -5,6 +5,7 @@ import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.
 import { GOOGLE_FEED_PRODUCTS } from "./product-export.service.js";
 import { storeKey } from "../lib/staff-store.js";
 import { withMirroredImages } from "./image-mirror.service.js";
+import { FEED_BLOCKED } from "./gmc-check.service.js";
 import { defaultMetaDescription, defaultMetaTitle, defaultSeMetaDescription, productUrl } from "../lib/product-seo.js";
 
 const productPopulate = [
@@ -59,6 +60,8 @@ export type ProductListQuery = {
   sort?: "price_asc" | "price_desc" | "newest" | "sku" | "rating";
   store?: string;
   type?: string;
+  /** Admin: only products ticked for the Google feed that miss a price or an image. */
+  feedBlocked?: boolean;
   /** Show and sort Server Embassy prices instead of cost. */
   sePrices?: boolean;
 };
@@ -98,6 +101,8 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
       ],
     });
   }
+
+  if (query.feedBlocked) andClauses.push(FEED_BLOCKED);
 
   if (andClauses.length > 0) {
     filter.$and = andClauses;

@@ -4,6 +4,7 @@ import path from "node:path";
 import { once } from "node:events";
 import { env } from "../config/env.js";
 import { exportProductsCsv } from "./product-export.service.js";
+import { onProductsChanged } from "../lib/catalog-events.js";
 
 /**
  * Product feeds for Google Merchant Center. The file is rebuilt by a daily timer
@@ -42,4 +43,42 @@ export async function generateFeed(name: string): Promise<{ file: string; produc
 /** Absolute path of a feed file, or null for any name that is not a known feed. */
 export function feedPath(name: string): string | null {
   return FEEDS[name] ? path.join(FEED_DIR, name) : null;
+}
+
+/** Wait after the last product change, so an import or bulk edit rebuilds the feed once. */
+const REBUILD_AFTER_MS = 60_000;
+
+/**
+ * Rebuilds every feed a minute after products change (the daily timer still runs too).
+ * Called once by the API server at start.
+ */
+export function rebuildFeedsOnProductChanges() {
+  let timer: NodeJS.Timeout | null = null;
+  let running = false;
+  let again = false;
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(run, REBUILD_AFTER_MS);
+    timer.unref();
+  };
+  async function run() {
+    timer = null;
+    if (running) return void (again = true);
+    running = true;
+    try {
+      for (const name of Object.keys(FEEDS)) {
+        const r = await generateFeed(name);
+        console.log(`feed ${name} rebuilt after product changes: ${r.products} products`);
+      }
+    } catch (e) {
+      console.error("feed rebuild failed", e);
+    } finally {
+      running = false;
+      if (again) {
+        again = false;
+        schedule();
+      }
+    }
+  }
+  return onProductsChanged(schedule);
 }

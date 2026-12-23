@@ -3,6 +3,7 @@ import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy } from "./se-pricing.service.js";
+import { FEED_READY } from "./gmc-check.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
@@ -124,8 +125,8 @@ async function categoryWithDescendants(slug: string, store: string): Promise<Typ
   return ids;
 }
 
-/** What the Google feed lists. */
-export const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", price: { $gt: 0 } };
+/** What the Google feed lists: ticked, published, with a price and an image (Google refuses the rest). */
+export const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", ...FEED_READY };
 
 /** How many products the Google feed lists now; the storefront shows it as its stock count. */
 export async function countGoogleFeedProducts() {
