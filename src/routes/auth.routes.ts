@@ -1,4 +1,5 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import * as authService from "../services/auth.service.js";
 import { mapStaff, staffFromToken } from "../services/staff.service.js";
@@ -7,6 +8,16 @@ import { requireAuth, requireCustomer } from "../middleware/auth.js";
 
 const router = Router();
 
+// Password and code guessing: a few tries per address per quarter hour.
+const signInLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many sign-in attempts. Try again in 15 minutes" },
+});
+router.use(["/login", "/customer/login"], signInLimit);
+
 router.post(
   "/login",
   validateBody(z.object({ email: z.string().email(), password: z.string().min(1) })),
@@ -14,6 +25,18 @@ router.post(
     try {
       const result = await authService.loginStaff(req.body.email, req.body.password, req.headers["x-store-origin"]);
       res.json(result);
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
+router.post(
+  "/login/2fa",
+  validateBody(z.object({ ticket: z.string().min(1).max(2000), code: z.string().trim().min(6).max(20) })),
+  async (req, res, next) => {
+    try {
+      res.json(await authService.verifyStaffCode(req.body.ticket, req.body.code, req.headers["x-store-origin"]));
     } catch (e) {
       next(e);
     }

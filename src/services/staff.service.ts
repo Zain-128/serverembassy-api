@@ -18,6 +18,11 @@ export async function staffFromToken(auth: JwtPayload & { iat?: number }, admin?
   if (user.passwordChangedAt && (auth.iat ?? 0) < Math.floor(user.passwordChangedAt.getTime() / 1000)) {
     throw new AppError(401, "Your password was changed. Please sign in again");
   }
+  // A token from the very second of the reset is cut too: signing in again takes a new 2FA setup.
+  if (user.sessionsRevokedAt && (auth.iat ?? 0) <= Math.floor(user.sessionsRevokedAt.getTime() / 1000)) {
+    throw new AppError(401, "Please sign in again");
+  }
+  if (needsTwoFactor(user) && !auth.mfa) throw new AppError(401, "Please sign in again with your two-factor code");
   return user;
 }
 
@@ -33,8 +38,12 @@ export function mapStaff(user: StaffDoc) {
     active: user.active !== false,
     fullAccess: isFullAdmin(user.role),
     permissions: permissionsOf(user),
+    twoFactorEnabled: Boolean(user.twoFactor?.enabled),
   };
 }
+
+/** Server Embassy and Power Line accounts sign in with a code from an authenticator app too. */
+export const needsTwoFactor = (user: { store?: string | null }) => storeOf(user) !== "luckygirl";
 
 export async function listStaff(admin?: unknown) {
   const users = await StaffUser.find().sort({ email: 1 });
@@ -45,6 +54,8 @@ export type StaffInput = {
   fullName?: string;
   password?: string;
   active?: boolean;
+  /** Turns two-factor off: the next sign-in sets it up again with a new QR code. */
+  resetTwoFactor?: boolean;
   /** "admin" opens everything; "staff" only the chosen permissions. */
   access?: "admin" | "staff";
   permissions?: string[];
@@ -88,6 +99,11 @@ export async function updateStaff(id: string, input: StaffInput, actor: { id: st
   if (input.fullName !== undefined) user.fullName = input.fullName;
   if (input.active !== undefined) user.active = input.active;
   if (input.access !== undefined) user.set(accessFields(input.access, input.permissions));
+  if (input.resetTwoFactor) {
+    if (self) throw new AppError(400, "Ask another admin to reset your own two-factor login");
+    user.set("twoFactor", { enabled: false, lastStep: -1, failures: 0 });
+    user.sessionsRevokedAt = new Date();
+  }
   if (input.password) {
     user.passwordHash = await bcrypt.hash(input.password, 12);
     user.passwordChangedAt = new Date();

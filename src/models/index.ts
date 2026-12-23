@@ -61,6 +61,22 @@ const staffUserSchema = new Schema(
     permissions: { type: [String], default: undefined },
     /** Logins from before this moment stop working. */
     passwordChangedAt: Date,
+    /** Set when staff sign everyone on this account out (e.g. its 2FA was reset). */
+    sessionsRevokedAt: Date,
+    /** Two-factor login (authenticator app). The secrets are encrypted (lib/totp). */
+    twoFactor: {
+      enabled: { type: Boolean, default: false },
+      secret: String,
+      /** Made at the first sign-in, kept until the first code proves the app has it. */
+      pendingSecret: String,
+      /** The last code's time step: a code works once. */
+      lastStep: { type: Number, default: -1 },
+      /** SHA-256 of the backup codes not used yet. */
+      backupCodes: { type: [String], default: undefined },
+      enabledAt: Date,
+      failures: { type: Number, default: 0 },
+      lockedUntil: Date,
+    },
   },
   { timestamps: true },
 );

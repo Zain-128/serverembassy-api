@@ -69,6 +69,7 @@ const staffFields = z.object({
   active: z.boolean().optional(),
   access: z.enum(["admin", "staff"]).optional(),
   permissions: z.array(z.string().max(60)).max(100).optional(),
+  resetTwoFactor: z.literal(true).optional(),
 });
 
 router.get("/staff", requireStaff(["super_admin", "admin"]), async (_req, res, next) => {
@@ -85,7 +86,7 @@ router.get("/staff", requireStaff(["super_admin", "admin"]), async (_req, res, n
 router.post(
   "/staff",
   requireStaff(["super_admin", "admin"]),
-  validateBody(staffFields.omit({ active: true }).required({ password: true, access: true }).extend({ email: z.string().trim().email().max(200) })),
+  validateBody(staffFields.omit({ active: true, resetTwoFactor: true }).required({ password: true, access: true }).extend({ email: z.string().trim().email().max(200) })),
   async (req, res, next) => {
     try {
       res.status(201).json(await staffService.createStaff(req.body, req.headers["x-store-origin"]));
