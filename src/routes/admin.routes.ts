@@ -789,6 +789,60 @@ router.patch(
   },
 );
 
+// Square card payments: Server Embassy holds them; staff check them here, then capture, void or refund.
+const paymentStaff = requireStaff(["super_admin", "admin", "finance"]);
+const byOf = (req: Request) => req.auth?.email || "admin";
+router.post("/orders/:id/payment/refresh", paymentStaff, async (req, res, next) => {
+  try {
+    res.json(await orderService.refreshOrderPayment(String(req.params.id), { by: byOf(req) }));
+  } catch (e) {
+    next(e);
+  }
+});
+router.post(
+  "/orders/:id/payment/capture",
+  paymentStaff,
+  validateBody(z.object({ notifyCustomer: z.boolean().optional() })),
+  async (req, res, next) => {
+    try {
+      res.json(await orderService.captureOrderPayment(String(req.params.id), { by: byOf(req), notifyCustomer: req.body.notifyCustomer }));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+router.post(
+  "/orders/:id/payment/void",
+  paymentStaff,
+  validateBody(z.object({ note: z.string().max(500).optional(), notifyCustomer: z.boolean().optional() })),
+  async (req, res, next) => {
+    try {
+      res.json(await orderService.voidOrderPayment(String(req.params.id), { by: byOf(req), note: req.body.note, notifyCustomer: req.body.notifyCustomer }));
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+router.post(
+  "/orders/:id/payment/refund",
+  paymentStaff,
+  validateBody(z.object({ amount: z.number().positive().max(10_000_000).optional(), reason: z.string().max(190).optional(), notifyCustomer: z.boolean().optional() })),
+  async (req, res, next) => {
+    try {
+      res.json(
+        await orderService.refundOrderPayment(String(req.params.id), {
+          by: byOf(req),
+          amount: req.body.amount,
+          reason: req.body.reason,
+          notifyCustomer: req.body.notifyCustomer,
+        }),
+      );
+    } catch (e) {
+      next(e);
+    }
+  },
+);
+
 router.post(
   "/orders/:id/shipments",
   requireStaff(["super_admin", "admin", "finance"]),

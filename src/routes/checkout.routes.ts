@@ -375,7 +375,10 @@ router.post("/square/webhook", async (req, res) => {
           order &&
           current !== next &&
           current !== "refunded" &&
-          !(current === "paid" && (next === "authorized" || next === "failed"));
+          !(current === "paid" && (next === "authorized" || next === "failed" || next === "voided"));
+        // Keep the card checks (risk, AVS, CVV) up to date either way.
+        if (order) order.set("payment", { ...(order.payment ? JSON.parse(JSON.stringify(order.payment)) : {}), ...Object.fromEntries(Object.entries(squareService.paymentDetails(payment)).filter(([, v]) => v !== undefined)) });
+        if (order && !allowed) await order.save();
         if (allowed) {
           order.paymentStatus = next;
           await order.save();

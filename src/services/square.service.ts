@@ -99,7 +99,24 @@ function friendlyError(err?: SquareError) {
   }
 }
 
-export type SquarePayment = { id: string; status: string; amount_money?: { amount: number; currency: string } };
+export type SquarePayment = {
+  id: string;
+  status: string;
+  amount_money?: { amount: number; currency: string };
+  total_money?: { amount: number; currency: string };
+  refunded_money?: { amount: number; currency: string };
+  receipt_url?: string;
+  /** When Square cancels a payment that is held but not captured. */
+  delayed_until?: string;
+  risk_evaluation?: { risk_level?: string };
+  card_details?: {
+    status?: string;
+    avs_status?: string;
+    cvv_status?: string;
+    card?: { card_brand?: string; last_4?: string; card_type?: string; prepaid_type?: string; exp_month?: number; exp_year?: number; bin?: string };
+  };
+  source_type?: string;
+};
 
 export async function chargeCard(opts: {
   store: StoreId;
@@ -108,6 +125,8 @@ export async function chargeCard(opts: {
   amountCents: number;
   orderNumber: string;
   email: string;
+  /** Hold the money only (APPROVED); staff capture or void it later from the admin. */
+  manualCapture?: boolean;
 }): Promise<SquarePayment> {
   const cfg = getSquareConfig(opts.store);
   const { payment } = await call<{ payment: SquarePayment }>(opts.store, "/v2/payments", {
@@ -116,7 +135,9 @@ export async function chargeCard(opts: {
     ...(opts.verificationToken ? { verification_token: opts.verificationToken } : {}),
     amount_money: { amount: opts.amountCents, currency: "USD" },
     location_id: cfg.locationId,
-    autocomplete: true,
+    autocomplete: !opts.manualCapture,
+    // A hold nobody captures is let go by Square, never charged.
+    ...(opts.manualCapture ? { delay_action: "CANCEL" } : {}),
     reference_id: opts.orderNumber.slice(0, 40),
     buyer_email_address: opts.email,
     note: `Order ${opts.orderNumber}`,
@@ -124,8 +145,22 @@ export async function chargeCard(opts: {
   return payment;
 }
 
+export async function getPayment(store: StoreId, paymentId: string) {
+  return (await call<{ payment: SquarePayment }>(store, `/v2/payments/${encodeURIComponent(paymentId)}`, undefined, "GET")).payment;
+}
+
+/** Captures a held (APPROVED) payment: the card is charged now. */
+export async function completePayment(store: StoreId, paymentId: string) {
+  return (await call<{ payment: SquarePayment }>(store, `/v2/payments/${encodeURIComponent(paymentId)}/complete`, {})).payment;
+}
+
+/** Voids a held (APPROVED) payment: the hold is released and nothing is charged. */
+export async function cancelPayment(store: StoreId, paymentId: string) {
+  return (await call<{ payment: SquarePayment }>(store, `/v2/payments/${encodeURIComponent(paymentId)}/cancel`, {})).payment;
+}
+
 export async function refundPayment(store: StoreId, paymentId: string, amountCents: number, reason: string) {
-  return call(store, "/v2/refunds", {
+  return call<{ refund: { id: string; status: string; amount_money?: { amount: number } } }>(store, "/v2/refunds", {
     idempotency_key: randomUUID(),
     payment_id: paymentId,
     amount_money: { amount: amountCents, currency: "USD" },
@@ -155,7 +190,7 @@ export function paymentStatusFromSquare(payment: {
   total_money?: { amount?: number };
   amount_money?: { amount?: number };
   refunded_money?: { amount?: number };
-}): "paid" | "authorized" | "failed" | "refunded" | null {
+}): "paid" | "authorized" | "failed" | "refunded" | "voided" | null {
   const total = payment.total_money?.amount ?? payment.amount_money?.amount ?? 0;
   const refunded = payment.refunded_money?.amount ?? 0;
   if (total > 0 && refunded >= total) return "refunded";
@@ -165,11 +200,34 @@ export function paymentStatusFromSquare(payment: {
     case "APPROVED":
       return "authorized";
     case "FAILED":
-    case "CANCELED":
       return "failed";
+    // A hold released (voided by staff, or let go by Square when nobody captured it).
+    case "CANCELED":
+      return "voided";
     default:
       return null; // PENDING: still clearing
   }
+}
+
+/** The card checks and state of a Square payment, as the order keeps them. */
+export function paymentDetails(p: SquarePayment) {
+  const card = p.card_details?.card;
+  return {
+    squareStatus: p.status,
+    amountCents: p.total_money?.amount ?? p.amount_money?.amount,
+    refundedCents: p.refunded_money?.amount ?? 0,
+    cardBrand: card?.card_brand,
+    last4: card?.last_4,
+    cardType: card?.card_type,
+    prepaidType: card?.prepaid_type,
+    bin: card?.bin,
+    avsStatus: p.card_details?.avs_status,
+    cvvStatus: p.card_details?.cvv_status,
+    riskLevel: p.risk_evaluation?.risk_level,
+    receiptUrl: p.receipt_url,
+    holdUntil: p.status === "APPROVED" && p.delayed_until ? new Date(p.delayed_until) : undefined,
+    checkedAt: new Date(),
+  };
 }
 
 /**

@@ -20,7 +20,8 @@ export function orderStatusLabel(status?: string): string {
 
 /** Status a new order starts in, from how far its payment got at checkout. */
 export function initialOrderStatus(paymentStatus: string): OrderStatus {
-  return paymentStatus === "paid" || paymentStatus === "authorized" ? "payment_received" : "payment_pending";
+  // A held card payment is not received: staff check it and capture it in the admin.
+  return paymentStatus === "paid" ? "payment_received" : "payment_pending";
 }
 
 export const CARRIERS = ["FedEx", "UPS", "USPS", "DHL"] as const;

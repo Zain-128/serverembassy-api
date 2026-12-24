@@ -354,7 +354,8 @@ const orderSchema = new Schema(
     status: { type: String, enum: ORDER_STATUSES, default: "pending", index: true },
     paymentStatus: {
       type: String,
-      enum: ["pending", "authorized", "paid", "failed", "refunded"],
+      // authorized: held on the card, not captured; voided: the hold was released.
+      enum: ["pending", "authorized", "paid", "failed", "refunded", "voided"],
       default: "pending",
     },
     paymentMethod: {
@@ -381,6 +382,31 @@ const orderSchema = new Schema(
     channel: { type: String, default: "web" },
     items: { type: [orderItemSchema], default: [] },
     shipments: { type: [shipmentSchema], default: [] },
+    /** Card checks and actions from Square (Server Embassy holds card payments until staff capture them). */
+    payment: {
+      squareStatus: String,
+      amountCents: Number,
+      refundedCents: Number,
+      cardBrand: String,
+      last4: String,
+      cardType: String,
+      prepaidType: String,
+      bin: String,
+      avsStatus: String,
+      cvvStatus: String,
+      riskLevel: String,
+      receiptUrl: String,
+      holdUntil: Date,
+      checkedAt: Date,
+      capturedAt: Date,
+      capturedBy: String,
+      voidedAt: Date,
+      voidedBy: String,
+      refunds: {
+        type: [new Schema({ refundId: String, amountCents: Number, status: String, reason: String, by: String, at: { type: Date, default: Date.now } }, { _id: false })],
+        default: undefined,
+      },
+    },
     statusHistory: {
       type: [
         new Schema(

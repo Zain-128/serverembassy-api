@@ -599,6 +599,8 @@ type OrderForMail = Parameters<typeof renderOrderConfirmationEmail>[0];
 
 function paymentMessage(order: OrderForMail) {
   const method = String(order.paymentMethod || "").toLowerCase();
+  if (order.paymentStatus === "authorized")
+    return "Thank you for your order. Your card has been authorized for the order total but not charged yet: we charge it once our team has verified and confirmed your order, and we'll email you as soon as it's confirmed.";
   if (order.paymentStatus === "paid")
     return "Thank you for your order. We've received your payment, and our warehouse team is now inspecting and packing your hardware. We'll email you the tracking details as soon as it ships.";
   if (method === "ach")
