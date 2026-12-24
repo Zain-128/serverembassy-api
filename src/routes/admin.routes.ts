@@ -38,7 +38,9 @@ import { requireAuth, requireStaff } from "../middleware/auth.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
 import type { StaffRole } from "../models/index.js";
-import { assertBulkFeedReady, assertFeedReady, feedIssues } from "../services/gmc-check.service.js";
+import { assertBulkFeedReady, assertFeedReady, FEED_READY, feedIssues, IN_GOOGLE_FEED, TICKED_NOT_IN_FEED } from "../services/gmc-check.service.js";
+import * as feedService from "../services/feed.service.js";
+import { Product } from "../models/index.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
 const router = Router();
@@ -151,6 +153,9 @@ const productBody = z.object({
   detailDescription: z.string().max(100_000).optional(),
   metaTitle: z.string().max(300).optional(),
   metaDescription: z.string().max(500).optional(),
+  // Google Merchant Center's limits: 150 characters for a title, 5,000 for a description.
+  gmcTitle: z.string().max(150).optional(),
+  gmcDescription: z.string().max(5000).optional(),
   features: z.array(z.string()).optional(),
   specs: z.array(z.object({ label: z.string(), value: z.string() })).optional(),
   condition: z.enum(PRODUCT_CONDITIONS).optional(),
@@ -240,6 +245,7 @@ const adminListQuery = z.object({
 const productListQuery = adminListQuery.extend({
   status: z.enum(PUBLISH_STATUSES).optional(),
   feedBlocked: z.enum(["1", "true"]).optional(),
+  feed: z.enum(["in", "left-out", "off"]).optional(),
   categorySlug: z.string().optional(),
   brandSlug: z.string().optional(),
 });
@@ -266,6 +272,7 @@ router.get(
           store: target,
           type: target,
           feedBlocked: Boolean(q.feedBlocked),
+          feed: q.feed,
         },
         false,
       );
@@ -360,6 +367,7 @@ const productMatch = z
     q: z.string().max(200).optional(),
     categorySlug: z.string().max(200).optional(),
     feedBlocked: z.boolean().optional(),
+    feed: z.enum(["in", "left-out", "off"]).optional(),
   })
   .strict();
 /** The selected ids, or every product matching the list's search. */
@@ -421,6 +429,8 @@ const feedRow = z.object({
   title: feedCell,
   description: feedCell,
   detailDescription: feedCell,
+  gmcTitle: feedCell,
+  gmcDescription: feedCell,
   metaTitle: feedCell,
   metaDescription: feedCell,
   link: feedCell,
@@ -514,6 +524,46 @@ router.post(
     }
   },
 );
+
+// Google Merchant Center feed (Server Embassy): what it lists, what is left out, and the file.
+router.get("/google-feed", productManagers, async (req, res, next) => {
+  try {
+    const store = adminStore(req);
+    if (!sePricing.isServerEmbassy(store)) throw new AppError(404, "This store has no Google feed");
+    const count = (f: Record<string, unknown>) => Product.countDocuments({ store, ...f });
+    const [inFeed, leftOut, noPrice, noImage, notPublished, notTicked, ownTitle, ownDescription] = await Promise.all([
+      count(IN_GOOGLE_FEED),
+      count(TICKED_NOT_IN_FEED),
+      count({ gmc: true, price: { $not: { $gt: 0 } } }),
+      count({ gmc: true, $nor: [{ images: FEED_READY.images }] }),
+      count({ gmc: true, status: { $ne: "published" } }),
+      count({ gmc: { $ne: true } }),
+      count({ ...IN_GOOGLE_FEED, gmcTitle: { $gt: "" } }),
+      count({ ...IN_GOOGLE_FEED, gmcDescription: { $gt: "" } }),
+    ]);
+    res.json({
+      inFeed,
+      leftOut,
+      reasons: { noPrice, noImage, notPublished },
+      notTicked,
+      ownTitle,
+      ownDescription,
+      file: await feedService.feedFileInfo("google-merchant.csv"),
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.post("/google-feed/rebuild", productManagers, async (req, res, next) => {
+  try {
+    if (!sePricing.isServerEmbassy(adminStore(req))) throw new AppError(404, "This store has no Google feed");
+    const r = await feedService.generateFeed("google-merchant.csv");
+    res.json({ products: r.products, bytes: r.bytes, file: await feedService.feedFileInfo("google-merchant.csv") });
+  } catch (e) {
+    next(e);
+  }
+});
 
 router.get(
   "/categories",

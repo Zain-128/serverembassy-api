@@ -32,6 +32,9 @@ export type ProductFeedRow = {
   title?: string;
   description?: string;
   detailDescription?: string;
+  /** Google feed's own title and description. */
+  gmcTitle?: string;
+  gmcDescription?: string;
   metaTitle?: string;
   metaDescription?: string;
   link?: string;
@@ -280,6 +283,8 @@ async function fieldsFromRow(
     ["detailDescription", "detailDescription"],
     ["metaTitle", "metaTitle"],
     ["metaDescription", "metaDescription"],
+    ["gmcTitle", "gmcTitle"],
+    ["gmcDescription", "gmcDescription"],
     ["link", "link"],
     ["googleProductCategory", "googleProductCategory"],
     ["customLabel0", "customLabel0"],

@@ -3,7 +3,7 @@ import { Brand, Category, Product } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { storeKey } from "../lib/staff-store.js";
 import { isServerEmbassy, seInStock } from "./se-pricing.service.js";
-import { FEED_READY } from "./gmc-check.service.js";
+import { FEED_READY, IN_GOOGLE_FEED } from "./gmc-check.service.js";
 import { defaultMetaDescription, defaultMetaTitle, productSummary, productUrl, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
@@ -43,6 +43,9 @@ export const EXPORT_COLUMNS = [
   "custom_label_0",
   // Listed in the Google Merchant feed (the product's gmc flag).
   "google_feed",
+  // The feed's own title and description; empty = the website's.
+  "gmc_title",
+  "gmc_description",
 ] as const;
 
 /**
@@ -128,7 +131,7 @@ async function categoryWithDescendants(slug: string, store: string): Promise<Typ
 }
 
 /** What the Google feed lists: ticked, published, with a price and an image (Google refuses the rest). */
-export const GOOGLE_FEED_PRODUCTS = { gmc: true, status: "published", ...FEED_READY };
+export const GOOGLE_FEED_PRODUCTS = IN_GOOGLE_FEED;
 
 /** How many products the Google feed lists now; the storefront shows it as its stock count. */
 export async function countGoogleFeedProducts() {
@@ -242,11 +245,15 @@ export async function exportProductsCsv(
       google_product_category: p.googleProductCategory,
       custom_label_0: p.customLabel0,
       google_feed: p.gmc ? "yes" : "no",
+      gmc_title: p.gmcTitle,
+      gmc_description: p.gmcDescription,
     };
     if (layout === "google") {
       row.price = money(onSale ? compare : price);
       row.sale_price = onSale ? money(price) : "";
+      row.title = String(p.gmcTitle || "").trim() || p.title;
       row.description =
+        String(p.gmcDescription || "").trim() ||
         String(p.detailDescription || "").trim() ||
         productSummary({ ...p, brand: brandName.get(String(p.brandId)), category: catById.get(String(p.categoryId))?.name } as Parameters<typeof productSummary>[0]);
       // Google wants the unit with the weight.

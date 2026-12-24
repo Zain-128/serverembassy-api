@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
@@ -38,6 +38,20 @@ export async function generateFeed(name: string): Promise<{ file: string; produc
   await once(out, "finish");
   await rename(tmp, file);
   return { file, products, bytes: (await stat(file)).size };
+}
+
+/** When the feed file was last built, its size and its rows (null before the first build). */
+export async function feedFileInfo(name: string) {
+  const file = feedPath(name);
+  if (!file) return null;
+  try {
+    const st = await stat(file);
+    let lines = 0;
+    for await (const chunk of createReadStream(file)) for (const b of chunk as Buffer) if (b === 10) lines++;
+    return { url: `https://serverembassy.com/feeds/${name}`, builtAt: st.mtime.toISOString(), bytes: st.size, products: Math.max(0, lines - 1) };
+  } catch {
+    return null;
+  }
 }
 
 /** Absolute path of a feed file, or null for any name that is not a known feed. */
