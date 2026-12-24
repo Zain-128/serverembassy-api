@@ -354,14 +354,31 @@ router.delete(
 
 const productManagers = requireStaff(["super_admin", "admin", "catalog", "uploader", "editor"]);
 const bulkIds = z.array(z.string().min(1)).min(1).max(productExport.MAX_BULK_IDS);
+/** "Every product matching this search", as the products list shows it (all its pages). */
+const productMatch = z
+  .object({
+    q: z.string().max(200).optional(),
+    categorySlug: z.string().max(200).optional(),
+    feedBlocked: z.boolean().optional(),
+  })
+  .strict();
+/** The selected ids, or every product matching the list's search. */
+async function bulkTargetIds(req: Request, body: { ids?: string[]; match?: z.infer<typeof productMatch> }) {
+  if (body.ids?.length) return body.ids;
+  if (!body.match) throw new AppError(400, "No products selected");
+  const store = adminStore(req);
+  const ids = await productService.matchingProductIds({ ...body.match, store, type: store }, productExport.MAX_MATCHING);
+  if (!ids.length) throw new AppError(400, "No products match this search");
+  return ids;
+}
 
 router.post(
   "/products/bulk-delete",
   productManagers,
-  validateBody(z.object({ ids: bulkIds })),
+  validateBody(z.object({ ids: bulkIds.optional(), match: productMatch.optional() })),
   async (req, res, next) => {
     try {
-      res.json(await productExport.bulkDeleteProducts(req.body.ids));
+      res.json(await productExport.bulkDeleteProducts(await bulkTargetIds(req, req.body), adminStore(req)));
     } catch (e) {
       next(e);
     }
@@ -375,6 +392,7 @@ router.post(
   validateBody(
     z.object({
       ids: bulkIds.optional(),
+      match: productMatch.optional(),
       q: z.string().optional(),
       store: z.string().optional(),
       categorySlug: z.string().optional(),
@@ -386,7 +404,9 @@ router.post(
       const stamp = new Date().toISOString().slice(0, 10);
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="products-${stamp}.csv"`);
-      await productExport.exportProductsCsv({ ...req.body, store: adminStore(req) }, (chunk) => res.write(chunk));
+      const { match, ...opts } = req.body;
+      if (match) opts.ids = await bulkTargetIds(req, { match });
+      await productExport.exportProductsCsv({ ...opts, store: adminStore(req) }, (chunk) => res.write(chunk));
       res.end();
     } catch (e) {
       if (res.headersSent) return res.end();
@@ -465,7 +485,8 @@ router.post(
   productManagers,
   validateBody(
     z.object({
-      ids: bulkIds,
+      ids: bulkIds.optional(),
+      match: productMatch.optional(),
       set: z
         .object({
           status: z.enum(PUBLISH_STATUSES).optional(),
@@ -485,8 +506,9 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      if (req.body.set.gmc === true) await assertBulkFeedReady(adminStore(req), req.body.ids, req.body.set.price);
-      res.json(await productImport.bulkEditProducts(req.body.ids, req.body.set, adminStore(req)));
+      const ids = await bulkTargetIds(req, req.body);
+      if (req.body.set.gmc === true) await assertBulkFeedReady(adminStore(req), ids, req.body.set.price);
+      res.json(await productImport.bulkEditProducts(ids, req.body.set, adminStore(req)));
     } catch (e) {
       next(e);
     }

@@ -534,7 +534,7 @@ export async function bulkEditProducts(ids: string[], edit: BulkEdit, store: str
   }
   if (!stages.length) throw new AppError(400, "Nothing to change");
 
-  const r = await Product.updateMany({ _id: { $in: objectIds } }, stages);
-  await repriceSeProducts({ _id: { $in: objectIds } });
+  const r = await Product.updateMany({ _id: { $in: objectIds }, store }, stages);
+  await repriceSeProducts({ _id: { $in: objectIds }, store });
   return { matched: r.matchedCount, updated: r.modifiedCount };
 }

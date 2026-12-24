@@ -78,11 +78,11 @@ async function getCategoryDescendantIds(categoryId: Types.ObjectId): Promise<Typ
   return [...children.map((c) => c._id as Types.ObjectId), ...nested.flat()];
 }
 
-export async function listProducts(query: ProductListQuery, publicOnly = true) {
-  const page = Math.max(1, query.page ?? 1);
-  const limit = Math.min(100, Math.max(1, query.limit ?? 24));
-  const skip = (page - 1) * limit;
-
+/**
+ * The Mongo filter for a product listing, or null when the asked category does not exist.
+ * The admin's "select every matching product" uses the same filter as the list it shows.
+ */
+export async function productListFilter(query: ProductListQuery, publicOnly = true) {
   const store = storeKey(query.type || query.store);
   const filter: Record<string, unknown> = { store };
 
@@ -119,7 +119,7 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
     } else if (!cat) {
       cat = await Category.findOne({ store, slug: `${query.categorySlug}s` });
     }
-    if (!cat) return { items: [], total: 0, page, limit, totalPages: 0 };
+    if (!cat) return null;
     const ids = await getCategoryDescendantIds(cat._id as Types.ObjectId);
     filter.categoryId = { $in: [cat._id, ...ids] };
   }
@@ -151,6 +151,27 @@ export async function listProducts(query: ProductListQuery, publicOnly = true) {
   if (andClauses.length > 0) filter.$and = andClauses;
   if (query.featured) filter.featured = true;
   if (query.deal) filter.isDeal = true;
+
+  return { filter, priceField };
+}
+
+/** Ids of every product the listing would show (all pages), in no particular order. */
+export async function matchingProductIds(query: ProductListQuery, max: number): Promise<string[]> {
+  const built = await productListFilter(query, false);
+  if (!built) return [];
+  const docs = await Product.find(built.filter).select({ _id: 1 }).limit(max + 1).lean();
+  if (docs.length > max) throw new AppError(400, `At most ${max} products at a time`);
+  return docs.map((d) => String(d._id));
+}
+
+export async function listProducts(query: ProductListQuery, publicOnly = true) {
+  const page = Math.max(1, query.page ?? 1);
+  const limit = Math.min(100, Math.max(1, query.limit ?? 24));
+  const skip = (page - 1) * limit;
+
+  const built = await productListFilter(query, publicOnly);
+  if (!built) return { items: [], total: 0, page, limit, totalPages: 0 };
+  const { filter, priceField } = built;
 
   const sort: Record<string, 1 | -1> =
     query.sort === "price_asc"
