@@ -5,7 +5,7 @@ import { forStorefront, isServerEmbassy, repriceSeProducts } from "./se-pricing.
 import { GOOGLE_FEED_PRODUCTS } from "./product-export.service.js";
 import { storeKey } from "../lib/staff-store.js";
 import { withMirroredImages } from "./image-mirror.service.js";
-import { FEED_BLOCKED } from "./gmc-check.service.js";
+import { FEED_BLOCKED, IN_GOOGLE_FEED, TICKED_NOT_IN_FEED } from "./gmc-check.service.js";
 import { defaultMetaDescription, defaultMetaTitle, defaultSeMetaDescription, productUrl } from "../lib/product-seo.js";
 
 const productPopulate = [
@@ -66,6 +66,8 @@ export type ProductListQuery = {
   type?: string;
   /** Admin: only products ticked for the Google feed that miss a price or an image. */
   feedBlocked?: boolean;
+  /** Admin Google Feed page: in the feed, ticked but left out, or not ticked. */
+  feed?: "in" | "left-out" | "off";
   /** Show and sort Server Embassy prices instead of cost. */
   sePrices?: boolean;
 };
@@ -107,6 +109,9 @@ export async function productListFilter(query: ProductListQuery, publicOnly = tr
   }
 
   if (query.feedBlocked) andClauses.push(FEED_BLOCKED);
+  if (query.feed === "in") andClauses.push(IN_GOOGLE_FEED);
+  else if (query.feed === "left-out") andClauses.push(TICKED_NOT_IN_FEED);
+  else if (query.feed === "off") andClauses.push({ gmc: { $ne: true } });
 
   if (andClauses.length > 0) {
     filter.$and = andClauses;

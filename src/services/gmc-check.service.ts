@@ -18,6 +18,11 @@ export const FEED_READY = {
 };
 
 /** Mongo filter: ticked for the feed but missing a price or an image. */
+/** What the Google feed lists: ticked, published, with a price and an image. */
+export const IN_GOOGLE_FEED = { gmc: true, status: "published", ...FEED_READY };
+/** Ticked for the feed but left out of it (no price, no image, or not published). */
+export const TICKED_NOT_IN_FEED = { gmc: true, $nor: [IN_GOOGLE_FEED] };
+
 export const FEED_BLOCKED = {
   gmc: true,
   $or: [{ price: { $not: { $gt: 0 } } }, { images: { $not: { $elemMatch: { url: { $type: "string", $gt: "" } } } } }],

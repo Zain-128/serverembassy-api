@@ -179,6 +179,9 @@ const productSchema = new Schema(
     /** Meta title and description written for Server Embassy alone; empty = generated (lib/product-seo). */
     seMetaTitle: { type: String, default: "" },
     seMetaDescription: { type: String, default: "" },
+    /** Title and description sent to Google Merchant Center; empty = the website's own. */
+    gmcTitle: { type: String, default: "" },
+    gmcDescription: { type: String, default: "" },
     features: { type: [String], default: [] },
     specs: { type: [{ label: String, value: String }], default: [] },
     condition: { type: String, enum: PRODUCT_CONDITIONS, default: "new" },
