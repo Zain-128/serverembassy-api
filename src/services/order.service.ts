@@ -278,6 +278,7 @@ export async function createOrder(input: CheckoutInput) {
   const decremented = new Map<string, number>();
   let squarePaymentId = "";
   let squareChargedCents = 0;
+  let squarePaymentDetails: ReturnType<typeof squareService.paymentDetails> | undefined;
 
   try {
     for (const [i, { productId, sku, qty }] of lineItems.entries()) {
@@ -309,7 +310,10 @@ export async function createOrder(input: CheckoutInput) {
         amountCents: expectedAmountInCents,
         orderNumber,
         email,
+        // Server Embassy holds card payments; staff check them and capture in the admin (bank payments can't be held).
+        manualCapture: storeType === "serverembassy" && input.paymentMethod === "card",
       });
+      squarePaymentDetails = squareService.paymentDetails(payment);
       squarePaymentId = payment.id;
       squareChargedCents = payment.amount_money?.amount ?? expectedAmountInCents;
       paymentProvider = "square";
@@ -361,6 +365,7 @@ export async function createOrder(input: CheckoutInput) {
         : {}),
       paymentIntentId: squarePaymentId || input.paymentIntentId || "",
       paymentProvider,
+      ...(squarePaymentDetails ? { payment: squarePaymentDetails } : {}),
       shippingMethodCode: resolvedShipping.shippingMethodCode,
       shippingMethodName: resolvedShipping.shippingMethodName,
       couponCode: input.couponCode,
@@ -416,7 +421,9 @@ export async function createOrder(input: CheckoutInput) {
     }
     if (squarePaymentId) {
       try {
-        await squareService.refundPayment(storeId, squarePaymentId, squareChargedCents, "Order could not be created");
+        // A hold is released; a charge is refunded.
+        if (squarePaymentDetails?.squareStatus === "APPROVED") await squareService.cancelPayment(storeId, squarePaymentId);
+        else await squareService.refundPayment(storeId, squarePaymentId, squareChargedCents, "Order could not be created");
       } catch (refundErr) {
         console.error(`Auto-refund of Square payment ${squarePaymentId} failed:`, refundErr);
       }
@@ -673,13 +680,126 @@ export async function syncStatusWithPayment(
 ) {
   if (!usesStatusFlow(doc)) return;
   const status = doc.status as string;
-  if ((paymentStatus === "paid" || paymentStatus === "authorized") && (status === "payment_pending" || status === "pending")) {
+  // A held card payment stays Payment Pending: staff capture it in the admin.
+  if (paymentStatus === "paid" && (status === "payment_pending" || status === "pending")) {
     await applyStatus(doc, "payment_received", { by, note: "Payment cleared" });
   } else if (paymentStatus === "refunded" && status !== "refunded") {
     await applyStatus(doc, "refunded", { by, note: "Payment refunded" });
   } else if (paymentStatus === "failed" && (status === "payment_pending" || status === "pending")) {
     await applyStatus(doc, "payment_pending", { by, note: "Payment failed", notifyCustomer: false });
   }
+}
+
+// ── Card payments held on Square (Server Embassy): staff check, capture, void or refund ──
+
+type PaymentActor = { by: string };
+
+async function squareOrder(id: string) {
+  const doc = isValidObjectId(id) ? await Order.findById(id) : null;
+  if (!doc) throw new AppError(404, "Order not found");
+  if (doc.paymentProvider !== "square" || !doc.paymentIntentId) throw new AppError(400, "This order has no Square payment");
+  return doc;
+}
+const storeOfOrder = (doc: { store?: string | null; type?: string | null }) =>
+  stripeService.resolveStore(doc.store || doc.type || "serverembassy");
+
+function keepDetails(doc: InstanceType<typeof Order>, p: squareService.SquarePayment) {
+  const prev = ((doc.payment as unknown as { toObject?: () => Record<string, unknown> })?.toObject?.() ?? doc.payment ?? {}) as Record<string, unknown>;
+  const next = squareService.paymentDetails(p);
+  const known = Object.fromEntries(Object.entries(next).filter(([, v]) => v !== undefined));
+  doc.set("payment", { ...prev, ...known, holdUntil: next.holdUntil });
+}
+
+/** Reads the payment from Square again (risk, AVS, CVV, status) and follows a change made in Square's dashboard. */
+export async function refreshOrderPayment(id: string, actor: PaymentActor) {
+  const doc = await squareOrder(id);
+  const p = await squareService.getPayment(storeOfOrder(doc), doc.paymentIntentId!);
+  keepDetails(doc, p);
+  const next = squareService.paymentStatusFromSquare(p);
+  const current = doc.paymentStatus;
+  const move =
+    next && next !== current && current !== "refunded" && !(current === "paid" && (next === "authorized" || next === "failed" || next === "voided"));
+  if (move) doc.paymentStatus = next;
+  await doc.save();
+  if (move) await syncStatusWithPayment(doc, next, actor.by);
+  return mapDoc(doc);
+}
+
+/** Captures a held card payment: the customer's card is charged now. */
+export async function captureOrderPayment(id: string, actor: PaymentActor & { notifyCustomer?: boolean }) {
+  const doc = await squareOrder(id);
+  if (doc.paymentStatus !== "authorized") throw new AppError(400, "Only a held (authorized) payment can be captured");
+  const p = await squareService.completePayment(storeOfOrder(doc), doc.paymentIntentId!);
+  keepDetails(doc, p);
+  doc.set("payment.capturedAt", new Date());
+  doc.set("payment.capturedBy", actor.by);
+  doc.paymentStatus = "paid";
+  await doc.save();
+  if (usesStatusFlow(doc) && (doc.status === "payment_pending" || doc.status === "pending")) {
+    return applyStatus(doc, "payment_received", {
+      by: actor.by,
+      note: `Card payment captured (Square ${doc.paymentIntentId})`,
+      notifyCustomer: actor.notifyCustomer,
+    });
+  }
+  return mapDoc(doc);
+}
+
+/** Voids a held card payment: nothing is charged, and the order is cancelled. */
+export async function voidOrderPayment(id: string, actor: PaymentActor & { note?: string; notifyCustomer?: boolean }) {
+  const doc = await squareOrder(id);
+  if (doc.paymentStatus !== "authorized") {
+    throw new AppError(400, "Only a held (authorized) payment can be voided. Refund a captured payment instead");
+  }
+  const p = await squareService.cancelPayment(storeOfOrder(doc), doc.paymentIntentId!);
+  keepDetails(doc, p);
+  doc.set("payment.voidedAt", new Date());
+  doc.set("payment.voidedBy", actor.by);
+  doc.paymentStatus = "voided";
+  await doc.save();
+  if (usesStatusFlow(doc) && doc.status !== "cancelled") {
+    return applyStatus(doc, "cancelled", {
+      by: actor.by,
+      note: actor.note || "Card hold voided: payment not taken",
+      notifyCustomer: actor.notifyCustomer ?? false,
+    });
+  }
+  return mapDoc(doc);
+}
+
+/** Refunds a captured card payment, all of it or part. */
+export async function refundOrderPayment(
+  id: string,
+  actor: PaymentActor & { amount?: number; reason?: string; notifyCustomer?: boolean },
+) {
+  const doc = await squareOrder(id);
+  if (doc.paymentStatus !== "paid") {
+    throw new AppError(400, doc.paymentStatus === "authorized" ? "This payment is only held: void it instead" : "Only a captured payment can be refunded");
+  }
+  const captured = Number(doc.payment?.amountCents ?? Math.round((doc.total ?? 0) * 100));
+  const already = Number(doc.payment?.refundedCents ?? 0);
+  const left = captured - already;
+  const cents = actor.amount != null ? Math.round(actor.amount * 100) : left;
+  if (!(cents > 0) || cents > left) throw new AppError(400, "Refund between 0.01 and " + (left / 100).toFixed(2) + " USD");
+  const { refund } = await squareService.refundPayment(
+    storeOfOrder(doc),
+    doc.paymentIntentId!,
+    cents,
+    actor.reason || "Refund for order " + doc.orderNumber,
+  );
+  const refunds = [
+    ...((doc.payment?.refunds as unknown[] | undefined) ?? []),
+    { refundId: refund.id, amountCents: cents, status: refund.status, reason: actor.reason || "", by: actor.by, at: new Date() },
+  ];
+  doc.set("payment.refunds", refunds);
+  doc.set("payment.refundedCents", already + cents);
+  const full = already + cents >= captured;
+  if (full) doc.paymentStatus = "refunded";
+  await doc.save();
+  if (full && usesStatusFlow(doc) && doc.status !== "refunded") {
+    return applyStatus(doc, "refunded", { by: actor.by, note: actor.reason || "Payment refunded", notifyCustomer: actor.notifyCustomer });
+  }
+  return mapDoc(doc);
 }
 
 export async function listQuotes(filterParam?: { store?: string; type?: string }) {

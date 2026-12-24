@@ -39,6 +39,10 @@ export const PERMISSIONS: Permission[] = [
     key: "orders.edit", group: "Sales", label: "Update orders", hint: "Change status, add tracking, send review links", implies: ["orders.view"],
     routes: [["PATCH", /^\/orders\/[^/]+\/status$/], ["POST", /^\/orders\/[^/]+\/(shipments|review-request)$/]],
   },
+  {
+    key: "orders.payments", group: "Sales", label: "Card payments", hint: "Check, capture, void and refund card payments", implies: ["orders.view"],
+    routes: [["POST", /^\/orders\/[^/]+\/payment\/(refresh|capture|void|refund)$/]],
+  },
   { key: "quotes", group: "Sales", label: "RFQ, RMA & B2B requests", routes: [["GET", /^\/quotes$/], ["PATCH", /^\/quotes\/[^/]+\/status$/]] },
   {
     key: "documents", group: "Sales", label: "Estimates & invoices", hint: "Create, edit, send and mark as paid",
@@ -81,7 +85,7 @@ const ROLE_DEFAULTS: Partial<Record<StaffRole, string[]>> = {
   editor: [...PRODUCTS.filter((p) => p !== "products.export"), "blog", "seo"],
   sales: SALES,
   catalog: [...PRODUCTS, "categories", "brands", "coupons", "seo"],
-  finance: ["analytics", "orders.view", "orders.edit", "documents", "documents.manage"],
+  finance: ["analytics", "orders.view", "orders.edit", "orders.payments", "documents", "documents.manage"],
   content: ["banners", "pages", "blog", "seo", "reviews"],
 };
 

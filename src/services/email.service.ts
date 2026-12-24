@@ -716,7 +716,9 @@ export function renderOrderConfirmationEmail(order: ConfirmationOrder, text: Mai
     timeZone: "America/New_York",
   });
 
-  const intro = paid
+  const intro = order.paymentStatus === "authorized"
+    ? "Thank you for your order. Your card has been authorized for the order total but not charged yet: we charge it once our team has verified and confirmed your order, and we'll email you as soon as it's confirmed."
+    : paid
     ? "Thank you for your order. We've received your payment, and our warehouse team is now inspecting and packing your hardware. We'll email you the tracking details as soon as it ships."
     : method === "ach"
       ? "Thank you for your order. Your ACH payment is processing, which usually takes 1 to 3 business days. We're preparing your order in the meantime and will email you the tracking details as soon as it ships."
