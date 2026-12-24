@@ -7,6 +7,7 @@ import { signToken, signTwoFactorTicket, verifyTwoFactorTicket } from "../lib/jw
 import { barredFrom, storeOf } from "../lib/staff-store.js";
 import { hashBackupCode, matchingStep, newBackupCodes, newSecret, openSecret, otpauthUrl, sealSecret } from "../lib/totp.js";
 import { mapStaff, needsTwoFactor } from "./staff.service.js";
+import { startSession, type SignInFrom } from "./staff-session.service.js";
 
 /** Repeated wrong codes lock the account's code step for a while. */
 const MAX_CODE_FAILURES = 5;
@@ -15,22 +16,15 @@ const ISSUERS: Record<string, string> = { serverembassy: "Server Embassy Admin",
 
 type StaffDoc = Parameters<typeof mapStaff>[0];
 
-function staffSession(user: StaffDoc) {
-  const token = signToken({
-    sub: String(user._id),
-    email: user.email,
-    role: user.role as import("../models/index.js").StaffRole,
-    type: "staff",
-    mfa: true,
-  });
-  return { token, user: mapStaff(user) };
+async function staffSession(user: StaffDoc, from: SignInFrom) {
+  return { token: await startSession(user, from), user: mapStaff(user) };
 }
 
 /**
  * Step one of a staff sign-in: the password. Accounts that need two-factor get a ticket for
  * step two instead of a login; one without an authenticator yet also gets the QR code to scan.
  */
-export async function loginStaff(email: string, password: string, admin?: unknown) {
+export async function loginStaff(email: string, password: string, admin?: unknown, from: SignInFrom = {}) {
   const user = await StaffUser.findOne({ email: email.toLowerCase() });
   if (!user || user.active === false || barredFrom(user, admin)) {
     throw new AppError(401, "Invalid email or password");
@@ -41,7 +35,7 @@ export async function loginStaff(email: string, password: string, admin?: unknow
     throw new AppError(401, "Invalid email or password");
   }
 
-  if (!needsTwoFactor(user)) return staffSession(user);
+  if (!needsTwoFactor(user)) return staffSession(user, from);
   if (user.twoFactor?.enabled && user.twoFactor.secret) {
     return { twoFactor: "verify" as const, ticket: signTwoFactorTicket(String(user._id), false) };
   }
@@ -65,7 +59,7 @@ export async function loginStaff(email: string, password: string, admin?: unknow
  * Step two: a code from the authenticator app (or a backup code). The first code after
  * setup turns two-factor on and returns the backup codes, shown once.
  */
-export async function verifyStaffCode(ticket: string, code: string, admin?: unknown) {
+export async function verifyStaffCode(ticket: string, code: string, admin?: unknown, from: SignInFrom = {}) {
   let t;
   try {
     t = verifyTwoFactorTicket(ticket);
@@ -113,7 +107,7 @@ export async function verifyStaffCode(ticket: string, code: string, admin?: unkn
   }
   await user.save();
   return {
-    ...staffSession(user),
+    ...(await staffSession(user, from)),
     ...(backupCodes ? { backupCodes } : {}),
     ...(backupUsed ? { backupCodesLeft: user.twoFactor?.backupCodes?.length ?? 0 } : {}),
   };

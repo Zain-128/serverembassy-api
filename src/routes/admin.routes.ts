@@ -40,6 +40,7 @@ import { env } from "../config/env.js";
 import type { StaffRole } from "../models/index.js";
 import { assertBulkFeedReady, assertFeedReady, FEED_READY, feedIssues, IN_GOOGLE_FEED, TICKED_NOT_IN_FEED } from "../services/gmc-check.service.js";
 import * as feedService from "../services/feed.service.js";
+import * as sessions from "../services/staff-session.service.js";
 import { Product } from "../models/index.js";
 import { validateBody, validateQuery } from "../middleware/validate.js";
 
@@ -50,7 +51,7 @@ router.use(requireAuth, requireStaff());
 // Staff open only what their permissions list; admins open everything.
 router.use(async (req, _res, next) => {
   try {
-    const user = await staffService.staffFromToken(req.auth!, req.headers["x-store-origin"]);
+    const user = await staffService.staffFromToken(req.auth!, req.headers["x-store-origin"], sessions.signInFrom(req));
     req.auth!.role = user.role as StaffRole;
     await keepToStore(req, storeOf(user));
     if (!isFullAdmin(user.role)) {
@@ -81,6 +82,40 @@ router.get("/staff", requireStaff(["super_admin", "admin"]), async (_req, res, n
       users: await staffService.listStaff(_req.headers["x-store-origin"]),
       permissions: PERMISSIONS.map(({ key, group, label, hint, implies }) => ({ key, group, label, hint, implies: implies ?? [] })),
     });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Sign-ins of the store's accounts (Users & Permissions): live ones, and recently ended ones.
+router.get("/staff/sessions", requireStaff(["super_admin", "admin"]), async (req, res, next) => {
+  try {
+    res.json(await sessions.listSessions(req.headers["x-store-origin"], req.auth!.sid));
+  } catch (e) {
+    next(e);
+  }
+});
+
+router.delete("/staff/sessions/:sid", requireStaff(["super_admin", "admin"]), async (req, res, next) => {
+  try {
+    res.json(await sessions.endSession(String(req.params.sid), { id: req.auth!.sub, role: req.auth!.role, email: req.auth!.email, admin: req.headers["x-store-origin"] }));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Every session of one account; an admin ending its own keeps the browser it asks from.
+router.post("/staff/:id/sessions/end-all", requireStaff(["super_admin", "admin"]), async (req, res, next) => {
+  try {
+    res.json(
+      await sessions.endAllSessions(String(req.params.id), {
+        id: req.auth!.sub,
+        role: req.auth!.role,
+        email: req.auth!.email,
+        admin: req.headers["x-store-origin"],
+        keepSid: req.auth!.sid,
+      }),
+    );
   } catch (e) {
     next(e);
   }

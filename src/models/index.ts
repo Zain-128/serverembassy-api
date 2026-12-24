@@ -489,6 +489,24 @@ const counterSchema = new Schema({
   seq: { type: Number, default: 0 },
 });
 
+/** One staff sign-in (a browser): listed in Users & Permissions, where admins can sign it out. */
+const staffSessionSchema = new Schema(
+  {
+    staffId: { type: Schema.Types.ObjectId, ref: "StaffUser", required: true, index: true },
+    store: { type: String },
+    ip: { type: String, default: "" },
+    userAgent: { type: String, default: "" },
+    lastSeenAt: { type: Date, default: Date.now },
+    expiresAt: { type: Date, required: true },
+    revokedAt: Date,
+    /** Who signed it out: the account itself (sign out), or another admin's email. */
+    revokedBy: String,
+  },
+  { timestamps: true },
+);
+// Kept a month after the login runs out, then removed.
+staffSessionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 });
+
 const inviteSchema = new Schema(
   {
     inviterId: { type: Schema.Types.ObjectId, ref: "Customer", required: true, index: true },
@@ -524,6 +542,7 @@ pageViewSchema.index({ at: 1 }, { expireAfterSeconds: 400 * 24 * 3600 });
 
 export const PageView = model("PageView", pageViewSchema);
 export const StaffUser = model("StaffUser", staffUserSchema);
+export const StaffSession = model("StaffSession", staffSessionSchema);
 export const StoreSettings = model("StoreSettings", storeSettingsSchema);
 export const Brand = model("Brand", brandSchema);
 export const Category = model("Category", categorySchema);

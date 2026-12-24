@@ -5,12 +5,14 @@ import { AppError } from "../lib/errors.js";
 import type { JwtPayload } from "../lib/jwt.js";
 import { isFullAdmin, normalizePermissions, permissionsOf } from "../lib/permissions.js";
 import { barredFrom, storeNamed, storeOf } from "../lib/staff-store.js";
+import { checkSession, type SignInFrom } from "./staff-session.service.js";
+import { StaffSession } from "../models/index.js";
 
 /**
  * The account behind a staff token, read on every admin request so that a
  * disabled account, a new password or changed permissions count immediately.
  */
-export async function staffFromToken(auth: JwtPayload & { iat?: number }, admin?: unknown) {
+export async function staffFromToken(auth: JwtPayload & { iat?: number }, admin?: unknown, from?: SignInFrom) {
   const user = auth.type === "staff" && isValidObjectId(auth.sub) ? await StaffUser.findById(auth.sub) : null;
   if (!user || user.active === false) throw new AppError(401, "This account is no longer active");
   if (barredFrom(user, admin)) throw new AppError(401, "This account belongs to another store");
@@ -23,6 +25,9 @@ export async function staffFromToken(auth: JwtPayload & { iat?: number }, admin?
     throw new AppError(401, "Please sign in again");
   }
   if (needsTwoFactor(user) && !auth.mfa) throw new AppError(401, "Please sign in again with your two-factor code");
+  // Each sign-in is a session admins can end; logins from before sessions existed sign in again.
+  if (auth.sid) await checkSession(String(user._id), auth.sid, from);
+  else if (needsTwoFactor(user)) throw new AppError(401, "Please sign in again");
   return user;
 }
 
@@ -109,5 +114,9 @@ export async function updateStaff(id: string, input: StaffInput, actor: { id: st
     user.passwordChangedAt = new Date();
   }
   await user.save();
+  // These end every sign-in of the account; the session list shows them as signed out.
+  if (input.resetTwoFactor || input.password || input.active === false) {
+    await StaffSession.updateMany({ staffId: user._id, revokedAt: null }, { revokedAt: new Date(), revokedBy: input.active === false ? "account disabled" : input.password ? "password changed" : "2FA reset" });
+  }
   return mapStaff(user);
 }

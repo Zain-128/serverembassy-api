@@ -1,3 +1,5 @@
+import { StaffSession } from "../models/index.js";
+import { signInFrom } from "../services/staff-session.service.js";
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -23,7 +25,7 @@ router.post(
   validateBody(z.object({ email: z.string().email(), password: z.string().min(1) })),
   async (req, res, next) => {
     try {
-      const result = await authService.loginStaff(req.body.email, req.body.password, req.headers["x-store-origin"]);
+      const result = await authService.loginStaff(req.body.email, req.body.password, req.headers["x-store-origin"], signInFrom(req));
       res.json(result);
     } catch (e) {
       next(e);
@@ -36,7 +38,7 @@ router.post(
   validateBody(z.object({ ticket: z.string().min(1).max(2000), code: z.string().trim().min(6).max(20) })),
   async (req, res, next) => {
     try {
-      res.json(await authService.verifyStaffCode(req.body.ticket, req.body.code, req.headers["x-store-origin"]));
+      res.json(await authService.verifyStaffCode(req.body.ticket, req.body.code, req.headers["x-store-origin"], signInFrom(req)));
     } catch (e) {
       next(e);
     }
@@ -45,7 +47,19 @@ router.post(
 
 router.get("/me", requireAuth, async (req, res, next) => {
   try {
-    res.json(mapStaff(await staffFromToken(req.auth!, req.headers["x-store-origin"])));
+    res.json(mapStaff(await staffFromToken(req.auth!, req.headers["x-store-origin"], signInFrom(req))));
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Ends this browser's staff session (the admin's Sign out button).
+router.post("/logout", requireAuth, async (req, res, next) => {
+  try {
+    if (req.auth?.type === "staff" && req.auth.sid) {
+      await StaffSession.updateOne({ _id: req.auth.sid, staffId: req.auth.sub, revokedAt: null }, { revokedAt: new Date(), revokedBy: "self" });
+    }
+    res.json({ ok: true });
   } catch (e) {
     next(e);
   }
