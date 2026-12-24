@@ -221,8 +221,9 @@ export async function createOrder(input: CheckoutInput) {
       );
     }
 
-    if (storeType === "serverembassy" && !p.gmc) {
-      throw new AppError(400, `${p.sku} is available on order only. Please remove it from your cart and request a quote for it.`);
+    // Server Embassy sells every priced product (se-pricing seInStock); the rest are "Call for price".
+    if (storeType === "serverembassy" && !seInStock(p)) {
+      throw new AppError(400, `${p.sku} has no price yet. Please remove it from your cart and call or request a quote for it.`);
     }
 
     const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
