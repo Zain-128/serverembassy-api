@@ -79,9 +79,11 @@ const CONDITION_TO_FEED: Record<string, string> = {
 };
 
 export const MAX_BULK_IDS = 5000;
+/** "Select every matching product" in the admin: the whole catalog fits. */
+export const MAX_MATCHING = 100_000;
 
-function cleanIds(ids: string[]) {
-  if (ids.length > MAX_BULK_IDS) throw new AppError(400, `At most ${MAX_BULK_IDS} products at a time`);
+function cleanIds(ids: string[], max = MAX_BULK_IDS) {
+  if (ids.length > max) throw new AppError(400, `At most ${MAX_BULK_IDS} products at a time`);
   return ids.filter((id) => isValidObjectId(id)).map((id) => new Types.ObjectId(id));
 }
 
@@ -136,7 +138,7 @@ export async function countGoogleFeedProducts() {
 /** Mongo filter for an export: chosen ids, or every product of the store matching the search and filters. */
 async function exportFilter(opts: ExportOptions) {
   const store = storeKey(opts.store);
-  if (opts.ids?.length) return { store, _id: { $in: cleanIds(opts.ids) } };
+  if (opts.ids?.length) return { store, _id: { $in: cleanIds(opts.ids, MAX_MATCHING) } };
   const and: Record<string, unknown>[] = [{ store }];
   // Google refuses products without a price ("Call for Price").
   if (opts.gmcOnly) and.push(GOOGLE_FEED_PRODUCTS);
@@ -256,9 +258,9 @@ export async function exportProductsCsv(
   return count;
 }
 
-export async function bulkDeleteProducts(ids: string[]) {
-  const objectIds = cleanIds(ids);
+export async function bulkDeleteProducts(ids: string[], store?: string) {
+  const objectIds = cleanIds(ids, MAX_MATCHING);
   if (!objectIds.length) return { deleted: 0 };
-  const result = await Product.deleteMany({ _id: { $in: objectIds } });
+  const result = await Product.deleteMany({ _id: { $in: objectIds }, ...(store ? { store: storeKey(store) } : {}) });
   return { deleted: result.deletedCount ?? 0 };
 }
