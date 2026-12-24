@@ -9,6 +9,8 @@ export type JwtPayload = {
   type: "staff" | "customer";
   /** Staff only: the sign-in passed two-factor (or the account needs none). */
   mfa?: boolean;
+  /** Staff only: the StaffSession this login belongs to. */
+  sid?: string;
 };
 
 /** The short-lived ticket between the password step and the code step of a staff sign-in. */
