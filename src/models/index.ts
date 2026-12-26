@@ -192,6 +192,8 @@ const productSchema = new Schema(
     /** Server Embassy prices: cost + the category's card fee and profit (services/se-pricing). */
     sePrice: { type: Number, min: 0, index: true },
     seCompareAtPrice: { type: Number, min: 0, default: null },
+    /** Server Embassy sells at `price` itself: no card fee, no slab profit (set by a sheet uploaded with "price as it is"). */
+    seNoMarkup: { type: Boolean, default: false },
     stock: { type: Number, default: 0, min: 0 },
     weightLbs: { type: Number, default: 1, min: 0 },
     rating: { type: Number, default: 0, min: 0, max: 5 },

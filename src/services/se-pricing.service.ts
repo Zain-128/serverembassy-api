@@ -100,6 +100,9 @@ export async function repriceSeProducts(filter: Record<string, unknown> = {}) {
   const jobs: Array<[unknown, Record<string, unknown>]> = [...groups.values()].map((g) => [factorOf(g.feePercent, g.profitPercent), { categoryId: { $in: g.ids } }]);
   // A product whose category is gone sells at the defaults.
   jobs.push([factorOf(defaults.feePercent, null), { categoryId: { $nin: allIds } }]);
+  // Prices uploaded "as they are" get no fee and no slab.
+  for (const job of jobs) job[1] = { ...job[1], seNoMarkup: { $ne: true } };
+  jobs.push([1, { seNoMarkup: true }]);
 
   let updated = 0;
   for (const [factor, byCategory] of jobs) {
