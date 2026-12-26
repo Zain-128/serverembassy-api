@@ -25,6 +25,37 @@ import { seInStock, seUnitPrice } from "./se-pricing.service.js";
 
 const ORDER_NUMBER_BASE = 1000;
 
+/**
+ * Glossy Scoop option prices. A product's shade, variant or colour can carry
+ * its own price, kept as a spec labelled "<Group> price" with the value
+ * "<choice>=<price>". The shop's line title ends "(Shade: Medium, Color: Pink)".
+ * Returns the highest price among the chosen options that have one, else null.
+ */
+const LGS_OPTION_GROUPS = ["Shade", "Variant", "Color"];
+export function lgsOptionPrice(
+  specs: Array<{ label?: string | null; value?: string | null }> | undefined,
+  selectedOption: string,
+): number | null {
+  if (!specs?.length || !selectedOption) return null;
+  const chosen = new Map<string, string>();
+  for (const m of selectedOption.matchAll(/\b(Shade|Variant|Color):\s*([^,()|]+)/g)) {
+    chosen.set(m[1], m[2].trim().toLowerCase());
+  }
+  let best: number | null = null;
+  for (const group of LGS_OPTION_GROUPS) {
+    const want = chosen.get(group);
+    if (!want) continue;
+    for (const s of specs) {
+      if (s?.label !== `${group} price` || typeof s.value !== "string") continue;
+      const at = s.value.lastIndexOf("=");
+      if (at < 1 || s.value.slice(0, at).trim().toLowerCase() !== want) continue;
+      const price = Number(s.value.slice(at + 1));
+      if (Number.isFinite(price) && price > 0 && (best === null || price > best)) best = price;
+    }
+  }
+  return best;
+}
+
 export function normalizeStoreType(val?: string): string {
   if (!val) return "powerline";
   const lower = val.toLowerCase().trim();
@@ -228,7 +259,13 @@ export async function createOrder(input: CheckoutInput) {
 
     const qty = Math.max(1, Number(item.qty ?? item.quantity) || 1);
     // Ignore any browser-submitted price; ALWAYS take verified price from database
-    const unitPrice = storeType === "serverembassy" ? seUnitPrice(p) : p.price;
+    // (for Glossy Scoop, the chosen shade/variant/colour's own price when it has one).
+    const unitPrice =
+      storeType === "serverembassy"
+        ? seUnitPrice(p)
+        : storeType === "luckygirl"
+          ? (lgsOptionPrice(p.specs, item.selectedOption || "") ?? p.price)
+          : p.price;
     const title = p.title;
     const sku = p.sku;
     const productId = p._id;
