@@ -212,7 +212,7 @@ export async function exportProductsCsv(
       .filter(Boolean);
     // Server Embassy: every priced product is in stock (as on the storefront); elsewhere the count decides.
     const inStock = p.status === "published" && (sePriced ? seInStock(p) : Number(p.stock) > 0);
-    const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty };
+    const seo = { title: p.title, mpn: p.mpn, sku: p.sku, condition: p.condition, warranty: p.warranty, description: p.description };
     const row: Record<Column, unknown> = {
       id: p.productNo ?? String(p._id),
       sku: p.sku,

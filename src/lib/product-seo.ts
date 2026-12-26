@@ -37,6 +37,8 @@ function clip(text: string, max: number): string {
 
 type SeoSource = {
   title?: string;
+  /** The short description. */
+  description?: unknown;
   mpn?: string;
   sku?: string;
   condition?: string;
@@ -69,12 +71,28 @@ export function defaultMetaDescription(p: SeoSource): string {
   return `${clip(`Buy the ${name || code}`, 160 - factLine.length - 2)}….${factLine}`.slice(0, 160);
 }
 
+/** A short description as one line of plain text: tags and repeated spaces removed. */
+const plainText = (v: unknown) =>
+  String(v ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
 /**
- * Server Embassy's generated meta description:
- * "CODE: what it is. Condition. Shipped all over the USA.", at most 160 characters.
- * The part number comes first and is never cut, so similar products stay distinct.
+ * Server Embassy's generated meta description: the product's short description, at most
+ * 160 characters. Without one (or when it only repeats the title):
+ * "CODE: what it is. Condition. Shipped all over the USA."
  */
 export function defaultSeMetaDescription(p: SeoSource): string {
+  const short = plainText(p.description);
+  if (short && short.toLowerCase() !== plainText(p.title).toLowerCase()) return short.length > 160 ? `${clip(short, 159)}…` : short;
+  return titleSeMetaDescription(p);
+}
+
+/** The part number comes first and is never cut, so similar products stay distinct. */
+function titleSeMetaDescription(p: SeoSource): string {
   const code = (p.mpn || p.sku || "").trim();
   let name = (p.title || "").replace(/\s+/g, " ").trim();
   // Titles usually start with the part number; say it once.
