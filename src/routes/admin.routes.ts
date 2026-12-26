@@ -208,6 +208,8 @@ const productBody = z.object({
   mpn: z.string().optional(),
   googleProductCategory: z.string().optional(),
   gmc: z.boolean().optional(),
+  /** Server Embassy sells at the cost price itself: no card fee, no slab profit. */
+  seNoMarkup: z.boolean().optional(),
   customLabel0: z.string().optional(),
   shipping: z.string().optional(),
   tax: z.string().optional(),
@@ -499,11 +501,13 @@ router.post(
     z.object({
       rows: z.array(feedRow).max(1000),
       mode: z.enum(["create", "update", "upsert"]).default("upsert"),
+      // Server Embassy: add the card fee and slab profit to the sheet's prices, or sell at them as they are.
+      pricing: z.enum(["slab", "final"]).default("slab"),
     }),
   ),
   async (req, res, next) => {
     try {
-      res.json(await productImport.importProducts(req.body.rows, req.body.mode, adminStore(req)));
+      res.json(await productImport.importProducts(req.body.rows, req.body.mode, adminStore(req), req.body.pricing));
     } catch (e) {
       next(e);
     }

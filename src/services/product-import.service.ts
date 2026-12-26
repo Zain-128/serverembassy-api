@@ -26,6 +26,8 @@ import { isServerEmbassy, repriceSeProducts } from "./se-pricing.service.js";
  */
 
 export type ImportMode = "create" | "update" | "upsert";
+/** Server Embassy: "slab" = the sheet's price is the cost (card fee + slab profit are added); "final" = sell at that price. */
+export type ImportPricing = "slab" | "final";
 
 export type ProductFeedRow = {
   id?: string;
@@ -274,6 +276,7 @@ async function fieldsFromRow(
   brands: BrandResolver,
   categories: CategoryResolver,
   current?: ExistingProduct,
+  pricing?: ImportPricing,
 ) {
   const set: Record<string, unknown> = {};
   const unset: Record<string, ""> = {};
@@ -320,7 +323,8 @@ async function fieldsFromRow(
 
   // A re-uploaded export carries the cost in cost_price; its price column is the
   // Server Embassy price, made from the cost, so it is not read.
-  const fromCost = Boolean(clean(row.costPrice) || clean(row.costSalePrice));
+  // A sheet uploaded with final prices is read from its price columns.
+  const fromCost = pricing !== "final" ? Boolean(clean(row.costPrice) || clean(row.costSalePrice)) : !clean(row.price) && !clean(row.salePrice) && Boolean(clean(row.costPrice) || clean(row.costSalePrice));
   const [priceCell, saleCell, priceName] = fromCost ? [row.costPrice, row.costSalePrice, "cost_price"] : [row.price, row.salePrice, "price"];
   const price = toNumber(priceCell);
   const sale = toNumber(saleCell);
@@ -334,6 +338,8 @@ async function fieldsFromRow(
     set.isDeal = onSale;
     if (onSale) set.compareAtPrice = regular;
     else unset.compareAtPrice = "";
+    // Server Embassy: whether the fee and slab are added to this price.
+    if (pricing) set.seNoMarkup = pricing === "final";
   }
 
   // image_link may hold several addresses separated by "|" (older exports);
@@ -378,8 +384,9 @@ function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingP
   }
 }
 
-export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, storeName: string): Promise<ImportResult> {
+export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, storeName: string, pricingChoice: ImportPricing = "slab"): Promise<ImportResult> {
   const store = storeKey(storeName);
+  const pricing = isServerEmbassy(store) ? pricingChoice : undefined;
   const result: ImportResult = { created: 0, updated: 0, skippedExisting: 0, notFound: [], errors: [] };
   const brands = new BrandResolver(store);
   const categories = new CategoryResolver(store);
@@ -408,7 +415,7 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
           result.skippedExisting++;
           continue;
         }
-        const { set, unset } = await fieldsFromRow(row, brands, categories, current);
+        const { set, unset } = await fieldsFromRow(row, brands, categories, current, pricing);
         if (isServerEmbassy(store)) toSeMeta(set, rawMpn, current);
         if (!Object.keys(set).length && !Object.keys(unset).length) continue;
         ops.push({
@@ -430,7 +437,7 @@ export async function importProducts(rows: ProductFeedRow[], mode: ImportMode, s
       if (missing.length) {
         throw new Error(`new product needs ${missing.map((m) => (m === "productType" ? "product_type" : m)).join(", ")}`);
       }
-      const { set } = await fieldsFromRow(row, brands, categories);
+      const { set } = await fieldsFromRow(row, brands, categories, undefined, pricing);
       if (isServerEmbassy(store)) toSeMeta(set, rawMpn);
       const slug = await freeValue("slug", slugify(clean(row.title)) || slugify(rawMpn), store);
       await Product.create(
