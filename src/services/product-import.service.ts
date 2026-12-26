@@ -83,6 +83,7 @@ const CI = { locale: "en", strength: 2 } as const;
 
 type ExistingProduct = {
   title?: string;
+  description?: string;
   condition?: string;
   _id: Types.ObjectId;
   sku: string;
@@ -98,7 +99,7 @@ type ExistingProduct = {
  */
 async function findByMpn(keys: string[], store: string) {
   if (!keys.length) return new Map<string, ExistingProduct[]>();
-  const fields = "sku mpn title condition price compareAtPrice";
+  const fields = "sku mpn title description condition price compareAtPrice";
   const [byMpn, bySku] = await Promise.all([
     Product.find({ store: storeKey(store), mpn: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
     Product.find({ store: storeKey(store), mpn: { $in: ["", null] }, sku: { $in: keys } }).collation(CI).select(fields).lean<ExistingProduct[]>(),
@@ -365,8 +366,8 @@ async function fieldsFromRow(
 
 /** meta_title and meta_description of a Server Embassy sheet are that store's own; generated texts (from an export) are not stored. */
 function toSeMeta(set: Record<string, unknown>, mpn: string, current?: ExistingProduct) {
-  const before = { title: current?.title ?? "", mpn: current?.mpn || current?.sku || mpn, condition: current?.condition ?? "" };
-  const after = { title: String(set.title ?? before.title), mpn, condition: String(set.condition ?? before.condition) };
+  const before = { title: current?.title ?? "", mpn: current?.mpn || current?.sku || mpn, condition: current?.condition ?? "", description: current?.description ?? "" };
+  const after = { title: String(set.title ?? before.title), mpn, condition: String(set.condition ?? before.condition), description: String(set.description ?? before.description) };
   for (const [from, to, generate] of [
     ["metaTitle", "seMetaTitle", defaultMetaTitle],
     ["metaDescription", "seMetaDescription", defaultSeMetaDescription],

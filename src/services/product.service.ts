@@ -291,7 +291,7 @@ export function withSeoDefaults<T extends Record<string, unknown>>(data: T): T {
 /** Server Embassy's own meta fields and the text generated for each. */
 const SE_META = { seMetaTitle: defaultMetaTitle, seMetaDescription: defaultSeMetaDescription } as const;
 const SE_META_KEYS = Object.keys(SE_META) as (keyof typeof SE_META)[];
-type SeMetaSource = { title?: string; mpn?: string; sku?: string; condition?: string };
+type SeMetaSource = { title?: string; mpn?: string; sku?: string; condition?: string; description?: unknown };
 
 /** The admin form sends generated texts back unchanged; kept empty, they go on following the title. */
 function generatedSeMeta(values: Partial<Record<keyof typeof SE_META, unknown>>, product: SeMetaSource) {
@@ -341,7 +341,7 @@ export async function updateProduct(id: string, data: Record<string, unknown>) {
   }
   if (patch.seMetaTitle || patch.seMetaDescription) {
     // Texts generated from the old title, sent back along with a new one.
-    const before = await Product.findById(id).select("title mpn sku condition").lean();
+    const before = await Product.findById(id).select("title mpn sku condition description").lean();
     if (before) patch = { ...patch, ...generatedSeMeta(patch, before) };
   }
   const found = await Product.findByIdAndUpdate(id, patch, { new: true });
