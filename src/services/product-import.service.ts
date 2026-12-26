@@ -60,6 +60,8 @@ export type ProductFeedRow = {
   googleProductCategory?: string;
   /** yes / no: list the product in the Google Merchant Center feed. */
   gmc?: string;
+  /** Server Embassy, yes / no: add the card fee and slab profit to this row's price (blank = the upload page's choice). */
+  addSlab?: string;
   shippingWeight?: string | number;
   customLabel0?: string;
 };
@@ -280,6 +282,13 @@ async function fieldsFromRow(
 ) {
   const set: Record<string, unknown> = {};
   const unset: Record<string, ""> = {};
+  // A row's own add_slab (yes / no) wins over the choice made on the upload page.
+  const addSlab = clean(row.addSlab).toLowerCase();
+  if (pricing && addSlab) {
+    if (["yes", "y", "true", "1"].includes(addSlab)) pricing = "slab";
+    else if (["no", "n", "false", "0"].includes(addSlab)) pricing = "final";
+    else throw new Error(`add_slab "${row.addSlab}" should be yes or no`);
+  }
 
   for (const [from, to] of [
     ["title", "title"],

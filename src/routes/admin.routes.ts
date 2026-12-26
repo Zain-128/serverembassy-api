@@ -489,6 +489,7 @@ const feedRow = z.object({
   availability: feedCell,
   googleProductCategory: feedCell,
   gmc: feedCell,
+  addSlab: feedCell,
   shippingWeight: feedCell,
   customLabel0: feedCell,
 });
