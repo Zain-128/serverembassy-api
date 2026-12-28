@@ -33,6 +33,7 @@
     "mongoose": "^8.15.1",
     "nodemailer": "^7.0.13",
     "qrcode": "^1.5.4",
+    "sharp": "^0.34.5",
     "stripe": "^23.0.0",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",

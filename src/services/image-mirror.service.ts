@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import { env } from "../config/env.js";
 import { Product } from "../models/index.js";
 import { MAX_UPLOAD_BYTES, UPLOAD_DIR, imageExtension } from "./upload.service.js";
+import { atLeastMinSize } from "../lib/min-image-size.js";
 
 /**
  * Product images are copied from wherever they were linked (supplier sites, CSV feeds)
@@ -101,9 +102,11 @@ export async function mirrorImage(source: string): Promise<string> {
     if (await exists(path.join(UPLOAD_DIR, dir, `${hash}.${ext}`))) return `${publicOrigin()}/uploads/${dir}/${hash}.${ext}`;
   }
 
-  const body = await download(source.trim());
-  const ext = imageExtension(body);
-  if (!ext) throw new Error("the file is not a JPG, PNG, WebP, GIF or AVIF image");
+  const raw = await download(source.trim());
+  const found = imageExtension(raw);
+  if (!found) throw new Error("the file is not a JPG, PNG, WebP, GIF or AVIF image");
+  // Pictures under 500 x 500 get a white border, as Google Merchant Center requires.
+  const { body, ext } = await atLeastMinSize(raw, found);
   await writeFile(path.join(UPLOAD_DIR, dir, `${hash}.${ext}`), body);
   return `${publicOrigin()}/uploads/${dir}/${hash}.${ext}`;
 }
