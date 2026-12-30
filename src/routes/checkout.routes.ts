@@ -129,7 +129,15 @@ router.post(
   "/create-payment-intent",
   validateBody(
     z.object({
-      amount: z.number().positive("Amount must be greater than 0"),
+      /** Only from storefronts that do not send `items` yet; the order still checks what was paid. */
+      amount: z.number().positive("Amount must be greater than 0").optional(),
+      items: z
+        .array(z.object({ productId: z.string().optional(), sku: z.string().optional(), qty: z.number().int().positive() }))
+        .min(1, "Cart cannot be empty")
+        .optional(),
+      couponCode: z.string().optional(),
+      shippingMethodCode: z.string().optional(),
+      shippingAddress: z.record(z.unknown()).optional(),
       currency: z.string().default("usd"),
       metadata: z.record(z.string()).optional(),
       store: z.string().optional(),
@@ -137,8 +145,7 @@ router.post(
   ),
   async (req, res, next) => {
     try {
-      const { amount, currency, metadata } = req.body;
-      const amountInCents = Math.round(amount * 100);
+      const { amount, items, couponCode, shippingMethodCode, shippingAddress, metadata } = req.body;
       const rawStore =
         req.body.store ||
         (req.headers["x-store-origin"] as string) ||
@@ -147,16 +154,20 @@ router.post(
         (req.headers.origin as string) ||
         "powerline";
       const storeId = stripeService.resolveStore(rawStore, req.headers.origin as string);
+      if (!items && amount == null) throw new AppError(400, "Cart cannot be empty");
+      const amountInCents = items
+        ? (await orderService.quoteOrder({ items, couponCode, shippingMethodCode, shippingAddress, store: storeId })).totalCents
+        : Math.round(amount * 100);
       const result = await stripeService.createPaymentIntent(
         amountInCents,
-        currency,
+        "usd",
         {
           store: storeId,
           ...metadata,
         },
         storeId,
       );
-      res.json(result);
+      res.json({ ...result, amount: amountInCents / 100 });
     } catch (e) {
       next(e);
     }
@@ -455,7 +466,13 @@ router.post("/stripe/webhook", express.raw({ type: "application/json" }), async 
     if (next) {
       const pi = event.data.object as any;
       const order = await Order.findOne({ paymentIntentId: pi.id });
-      if (order && order.paymentStatus !== next && order.paymentStatus !== "refunded") {
+      const short = order && next === "paid" && (pi.currency !== "usd" || (pi.amount_received ?? 0) < Math.round(order.total * 100));
+      if (short) {
+        console.error(`Stripe webhook: ${pi.id} paid ${pi.amount_received} ${pi.currency} for order ${order.orderNumber} of ${order.total}; left ${order.paymentStatus}`);
+      }
+      // A late "failed" event (an earlier try with the same payment) never undoes a payment.
+      const late = order?.paymentStatus === "paid" && next === "failed";
+      if (order && !short && !late && order.paymentStatus !== next && order.paymentStatus !== "refunded") {
         order.paymentStatus = next;
         await order.save();
         await orderService.syncStatusWithPayment(order, next, "stripe-webhook");

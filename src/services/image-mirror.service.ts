@@ -1,4 +1,4 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import net from "node:net";
 import path from "node:path";
@@ -91,6 +91,27 @@ async function exists(file: string) {
   }
 }
 
+/**
+ * The address of a picture stored here, at least 500 x 500 (lib/min-image-size). A smaller one
+ * is saved again as "<name>-500.jpg": /uploads is cached for a year, so a changed picture needs
+ * a new address. Big enough, or not one of ours: the same address back.
+ */
+export async function atLeastMinOwnImage(url: string): Promise<string> {
+  if (!isOwnImage(url)) return url;
+  const clean = url.trim();
+  const at = clean.indexOf("/uploads/") + "/uploads/".length;
+  const file = path.resolve(UPLOAD_DIR, decodeURIComponent(clean.slice(at)));
+  if (!file.startsWith(UPLOAD_DIR + path.sep)) return url;
+  const bigger = (s: string) => s.replace(/\.[a-z0-9]+$/i, "") + "-500.jpg";
+  if (await exists(bigger(file))) return bigger(clean);
+
+  const raw = await readFile(file);
+  const { body } = await atLeastMinSize(raw, imageExtension(raw) ?? "");
+  if (body === raw) return url;
+  await writeFile(bigger(file), body);
+  return bigger(clean);
+}
+
 /** Stores one image on this server and returns its public address. Throws when it cannot. */
 export async function mirrorImage(source: string): Promise<string> {
   const hash = crypto.createHash("sha1").update(source.trim()).digest("hex");
@@ -99,7 +120,7 @@ export async function mirrorImage(source: string): Promise<string> {
 
   // Already stored for another product?
   for (const ext of ["jpg", "png", "webp", "gif", "avif"]) {
-    if (await exists(path.join(UPLOAD_DIR, dir, `${hash}.${ext}`))) return `${publicOrigin()}/uploads/${dir}/${hash}.${ext}`;
+    if (await exists(path.join(UPLOAD_DIR, dir, `${hash}.${ext}`))) return atLeastMinOwnImage(`${publicOrigin()}/uploads/${dir}/${hash}.${ext}`);
   }
 
   const raw = await download(source.trim());
@@ -158,7 +179,9 @@ export async function mirrorProductImages<T extends ProductImage>(images: T[]): 
 export async function withMirroredImages(data: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (!Array.isArray(data.images) || data.images.length === 0) return data;
   const { images } = await mirrorProductImages(data.images as ProductImage[]);
-  return { ...data, images };
+  // Pictures uploaded in the admin, or copied before the 500 x 500 rule.
+  const sized = await mapLimit(images, 4, async (img) => ({ ...img, url: await atLeastMinOwnImage(img.url).catch(() => img.url) }));
+  return { ...data, images: sized };
 }
 
 let backgroundRun: Promise<void> | null = null;

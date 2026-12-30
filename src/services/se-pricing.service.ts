@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { Category, Product, StoreSettings } from "../models/index.js";
 import { AppError } from "../lib/errors.js";
 import { env } from "../config/env.js";
+import { storeNamed } from "../lib/staff-store.js";
 import { productSummary, seMetaDescriptionOf, seMetaTitleOf } from "../lib/product-seo.js";
 
 /**
@@ -29,7 +30,8 @@ export const DEFAULT_PROFIT_SLABS: ProfitSlab[] = [
 ];
 const SETTINGS_KEY = "serverembassy";
 
-export const isServerEmbassy = (store?: unknown) => /server-?embassy/i.test(String(store ?? ""));
+/** Reads store names exactly as the product queries do (lib/staff-store), so any spelling that finds these products also gets their prices. */
+export const isServerEmbassy = (store?: unknown) => storeNamed(store) === "serverembassy";
 
 export async function getPricingDefaults() {
   const s = await StoreSettings.findOne({ key: SETTINGS_KEY }).select("feePercent profitSlabs").lean();
@@ -148,7 +150,7 @@ export function repriceSeProductsInBackground() {
 /** A product as Server Embassy shows and sells it: its own prices in place of the cost. */
 export function withSePrices<T extends Record<string, unknown>>(p: T): T {
   if (!p || typeof p.sePrice !== "number") return p;
-  const { sePrice, seCompareAtPrice, seMetaTitle, seMetaDescription, ...rest } = p as Record<string, unknown>;
+  const { sePrice, seCompareAtPrice, seMetaTitle, seMetaDescription, seNoMarkup: _markup, ...rest } = p as Record<string, unknown>;
   const out: Record<string, unknown> = {
     ...rest,
     price: sePrice,
@@ -169,7 +171,7 @@ export function withSePrices<T extends Record<string, unknown>>(p: T): T {
  */
 export function forStorefront<T extends Record<string, unknown>>(p: T, serverEmbassy: boolean): T {
   if (serverEmbassy) return withSePrices(p);
-  const { sePrice: _a, seCompareAtPrice: _b, seMetaTitle: _c, seMetaDescription: _d, ...rest } = p as Record<string, unknown>;
+  const { sePrice: _a, seCompareAtPrice: _b, seMetaTitle: _c, seMetaDescription: _d, seNoMarkup: _e, ...rest } = p as Record<string, unknown>;
   return rest as T;
 }
 

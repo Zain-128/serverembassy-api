@@ -11,8 +11,10 @@ export const MIN_IMAGE_SIDE = 500;
 export async function atLeastMinSize(body: Buffer, ext: string): Promise<{ body: Buffer; ext: string }> {
   try {
     const meta = await sharp(body).metadata();
-    const w = meta.width ?? 0;
-    const h = meta.height ?? 0;
+    // Photos stored sideways (EXIF 5-8) are turned upright below, which swaps the sides.
+    const turned = (meta.orientation ?? 1) >= 5;
+    const w = (turned ? meta.height : meta.width) ?? 0;
+    const h = (turned ? meta.width : meta.height) ?? 0;
     if (!w || !h || (meta.pages ?? 1) > 1 || Math.min(w, h) >= MIN_IMAGE_SIDE) return { body, ext };
 
     const grow = Math.max(w, h) < MIN_IMAGE_SIDE ? MIN_IMAGE_SIDE / Math.max(w, h) : 1;

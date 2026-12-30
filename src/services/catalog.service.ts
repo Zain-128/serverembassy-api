@@ -7,6 +7,7 @@ import {
   StoreSettings,
 } from "../models/index.js";
 import { AppError, mapDoc } from "../lib/errors.js";
+import { storeNamed } from "../lib/staff-store.js";
 import {
   paginate,
   totalPagesOf,
@@ -188,9 +189,7 @@ export async function deleteBrand(id: string, store: string) {
 }
 
 export async function getStoreSettings(origin?: string) {
-  const isServerEmbassy =
-    origin?.toLowerCase().includes("serverembassy") ||
-    origin?.toLowerCase().includes("server-embassy");
+  const isServerEmbassy = storeNamed(origin) === "serverembassy";
 
   if (isServerEmbassy) {
     let seDoc = await StoreSettings.findOne({ key: "serverembassy" });
@@ -226,12 +225,14 @@ export async function getStoreSettings(origin?: string) {
   return mapDoc(doc);
 }
 
+/** Settings for storefront visitors: never the markup (card fee, profit slabs), which gives away the cost. */
+export async function getPublicStoreSettings(origin?: string) {
+  const { feePercent: _fee, profitSlabs: _slabs, ...rest } = (await getStoreSettings(origin)) as Record<string, unknown>;
+  return rest;
+}
+
 export async function updateStoreSettings(data: Record<string, unknown>, origin?: string) {
-  const key =
-    origin?.toLowerCase().includes("serverembassy") ||
-    origin?.toLowerCase().includes("server-embassy")
-      ? "serverembassy"
-      : "default";
+  const key = storeNamed(origin) === "serverembassy" ? "serverembassy" : "default";
 
   const doc = await StoreSettings.findOneAndUpdate(
     { key },

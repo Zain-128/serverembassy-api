@@ -255,7 +255,8 @@ export async function getMyInvites(inviterId: string) {
 export async function getInviteLeaderboard() {
   const results = await Invite.aggregate([
     { $group: { _id: "$inviterId", inviteCount: { $sum: 1 } } },
-    { $sort: { inviteCount: -1 } },
+    { $sort: { inviteCount: -1, _id: 1 } },
+    { $limit: 50 },
     {
       $lookup: {
         from: "customers",
@@ -268,13 +269,16 @@ export async function getInviteLeaderboard() {
     {
       $project: {
         _id: 0,
-        id: "$customer._id",
         fullName: "$customer.fullName",
-        email: "$customer.email",
         inviteCount: 1,
       },
     },
   ]);
 
-  return results;
+  // The page is public: a rank and "Alex C." only, never an email, account id or full name.
+  return results.map((r: { fullName?: string; inviteCount: number }, i) => {
+    const [first = "", ...others] = String(r.fullName ?? "").trim().split(/\s+/);
+    const last = others.at(-1);
+    return { id: String(i + 1), fullName: last ? `${first} ${last[0].toUpperCase()}.` : first, inviteCount: r.inviteCount };
+  });
 }

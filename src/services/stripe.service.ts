@@ -1,23 +1,15 @@
 import Stripe from "stripe";
 import { env } from "../config/env.js";
 import { AppError } from "../lib/errors.js";
+import { storeNamed } from "../lib/staff-store.js";
 
 export type StoreId = "powerline" | "serverembassy" | "luckygirl";
 
 const stripeClients = new Map<string, Stripe>();
 
 export function resolveStore(rawStore?: string, origin?: string): StoreId {
-  const storeStr = (rawStore || "").toLowerCase();
-  const originStr = (origin || "").toLowerCase();
-
-  if (storeStr.includes("luckygirl") || storeStr.includes("lucky_girl") || originStr.includes("luckygirl")) {
-    return "luckygirl";
-  }
-  if (storeStr.includes("serverembassy") || storeStr.includes("server-embassy") || originStr.includes("serverembassy")) {
-    return "serverembassy";
-  }
   // Default to powerline for all Power Line Devices requests
-  return "powerline";
+  return storeNamed(rawStore) ?? storeNamed(origin) ?? "powerline";
 }
 
 export function getStripeConfig(storeId: StoreId = "powerline") {
@@ -136,10 +128,14 @@ export async function createPaymentIntent(
 export async function retrievePaymentIntent(
   paymentIntentId: string,
   storeId: StoreId = "powerline",
-): Promise<{ status: string; amount: number; currency: string } | null> {
+): Promise<{ status: string; amount: number; currency: string; refunded: boolean } | null> {
   try {
     const stripe = getStripe(storeId);
-    return await stripe.paymentIntents.retrieve(paymentIntentId);
+    const intent = await stripe.paymentIntents.retrieve(paymentIntentId, { expand: ["latest_charge"] });
+    // A refunded intent still says "succeeded"; only its charge shows the refund.
+    const charge = intent.latest_charge;
+    const refunded = Boolean(charge && typeof charge === "object" && (charge.refunded || charge.amount_refunded > 0));
+    return { status: intent.status, amount: intent.amount, currency: intent.currency, refunded };
   } catch (err) {
     console.error(`Failed to retrieve payment intent ${paymentIntentId} from Stripe (${storeId}):`, err);
     return null;
@@ -165,6 +161,7 @@ export async function refundPaymentIntent(
     await stripe.refunds.create({ payment_intent: paymentIntentId });
     return true;
   } catch (err) {
+    if ((err as { code?: string }).code === "charge_already_refunded") return true;
     console.error(`Failed to refund payment intent ${paymentIntentId} (${storeId}):`, err);
     return false;
   }

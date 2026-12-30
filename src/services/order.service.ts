@@ -1,4 +1,4 @@
-import { storeKey } from "../lib/staff-store.js";
+import { storeKey, storeNamed } from "../lib/staff-store.js";
 import { byEitherId, withIds } from "./product.service.js";
 import { Types, isValidObjectId } from "mongoose";
 import {
@@ -57,12 +57,14 @@ export function lgsOptionPrice(
 }
 
 export function normalizeStoreType(val?: string): string {
-  if (!val) return "powerline";
-  const lower = val.toLowerCase().trim();
-  if (lower.includes("lucky") || lower.includes("scoop")) return "luckygirl";
-  if (lower.includes("power")) return "powerline";
-  if (lower.includes("embassy") || lower.includes("server")) return "serverembassy";
-  return lower;
+  // Same reading as the product queries (storeKey). An unknown name must never pass through:
+  // "se" once found Server Embassy's products but skipped its prices and payment rules.
+  const named = storeNamed(val);
+  if (named) return named;
+  const lower = (val ?? "").toLowerCase();
+  if (lower.includes("scoop")) return "luckygirl";
+  if (!lower.includes("power") && (lower.includes("embassy") || lower.includes("server"))) return "serverembassy";
+  return "powerline";
 }
 
 async function nextOrderNumber(store = "powerline") {
@@ -124,7 +126,81 @@ export type CheckoutInput = {
   channel?: string;
 };
 
+/** Stripe takes the money in the browser before the order is placed, unlike Square. */
+const paidWithStripe = (input: CheckoutInput) =>
+  input.paymentIntentId && !input.squareSourceId && (input.paymentMethod === "stripe" || input.paymentMethod === "card")
+    ? input.paymentIntentId
+    : "";
+
+/** The order a payment already paid for: sent again (lost reply, double click), the buyer gets that same order. */
+async function orderForPayment(paymentIntentId: string, input: CheckoutInput) {
+  const existing = await Order.findOne({ paymentIntentId });
+  if (!existing) return null;
+  if (existing.email !== (input.email || input.customerEmail || "").toLowerCase().trim()) {
+    throw new AppError(400, "This payment transaction ID has already been applied to another order.");
+  }
+  return mapDoc(existing);
+}
+
+/**
+ * Places the order. When it cannot be placed, whatever the reason, a Stripe payment
+ * the buyer already made is refunded.
+ */
 export async function createOrder(input: CheckoutInput) {
+  const id = input.paymentIntentId;
+  if (!id) return payAndPlace(input);
+  // One at a time per payment: a double click must not fail on the stock its twin just took, and refund the twin's order.
+  const before = inProgress.get(id);
+  const mine = (before ?? Promise.resolve()).catch(() => {}).then(() => payAndPlace(input));
+  inProgress.set(id, mine);
+  try {
+    return await mine;
+  } finally {
+    if (inProgress.get(id) === mine) inProgress.delete(id);
+  }
+}
+
+const inProgress = new Map<string, Promise<unknown>>();
+
+async function payAndPlace(input: CheckoutInput) {
+  if (input.paymentIntentId) {
+    const existing = await orderForPayment(input.paymentIntentId, input);
+    if (existing) return existing;
+  }
+  const intentId = paidWithStripe(input);
+  try {
+    return await placeOrder(input);
+  } catch (e) {
+    if (!intentId) throw e;
+    // A parallel request with the same payment placed the order first: nothing to refund.
+    const existing = await orderForPayment(intentId, input);
+    if (existing) return existing;
+    const store = stripeService.resolveStore(normalizeStoreType(input.type || input.store));
+    const refunded = await stripeService.refundPaymentIntent(intentId, store);
+    if (refunded && e instanceof AppError) {
+      throw new AppError(e.statusCode, `${e.message} Your order was not placed and your card payment has been refunded.`, e.code);
+    }
+    throw e;
+  }
+}
+
+/** The total the server will charge for a cart, to create the card payment with. */
+export async function quoteOrder(input: Omit<CheckoutInput, "paymentMethod">) {
+  const storeType = normalizeStoreType(input.type || input.store);
+  const priced = await priceOrder({ ...input, paymentMethod: "card" }, storeType);
+  if (storeType !== "serverembassy") {
+    // Said before the card is charged, not after.
+    const wanted = new Map<string, number>();
+    for (const { productId, sku, qty } of priced.lineItems) {
+      const n = (wanted.get(String(productId)) ?? 0) + qty;
+      wanted.set(String(productId), n);
+      if ((priced.productById.get(String(productId))?.stock ?? 0) < n) throw new AppError(400, `Insufficient stock for ${sku}`);
+    }
+  }
+  return { totalCents: Math.round(priced.total * 100) };
+}
+
+async function placeOrder(input: CheckoutInput) {
   if (!input.items || !input.items.length) throw new AppError(400, "Cart is empty");
 
   const email = (input.email || input.customerEmail || "").toLowerCase().trim();
@@ -159,17 +235,175 @@ export async function createOrder(input: CheckoutInput) {
     );
   }
 
-  // Prevent duplicate payment reuse across orders
-  if (input.paymentIntentId) {
-    const existingOrder = await Order.findOne({ paymentIntentId: input.paymentIntentId });
-    if (existingOrder) {
-      throw new AppError(
-        400,
-        "This payment transaction ID has already been applied to another order.",
-      );
-    }
-  }
+  const { subtotal, discount, shippingCost, tax, total, lineItems, productById, resolvedShipping, storeId } = await priceOrder(input, storeType);
 
+  const decremented = new Map<string, number>();
+  let squarePaymentId = "";
+  let squareChargedCents = 0;
+  let squarePaymentDetails: ReturnType<typeof squareService.paymentDetails> | undefined;
+
+  try {
+    for (const [i, { productId, sku, qty }] of lineItems.entries()) {
+      // Items named by SKU alone (Glossy Scoop's checkout) don't count down stock.
+      if (!productById.has(String(input.items[i].productId ?? ""))) continue;
+      const result = await Product.updateOne(
+        { _id: productId, status: "published", stock: { $gte: qty } },
+        { $inc: { stock: -qty } },
+      );
+      if (result.modifiedCount === 0) {
+        // Server Embassy sells every priced product (it orders in what it lacks): no count to take.
+        if (storeType === "serverembassy" && seInStock(productById.get(String(input.items[i].productId)) ?? {})) continue;
+        throw new AppError(400, `Insufficient stock for ${sku}`);
+      }
+      decremented.set(String(productId), (decremented.get(String(productId)) ?? 0) + qty);
+    }
+
+    const expectedAmountInCents = Math.round(total * 100);
+    let paymentStatus: "paid" | "authorized" | "pending" = "pending";
+    let paymentProvider = "";
+    const orderNumber = await nextOrderNumber(storeType);
+    if ((input.paymentMethod === "card" || input.paymentMethod === "ach") && input.squareSourceId) {
+      // Square: charge here, for the total computed above from catalog prices.
+      // The same call takes a card token or an ACH bank-account token.
+      const payment = await squareService.chargeCard({
+        store: storeId,
+        sourceId: input.squareSourceId,
+        verificationToken: input.squareVerificationToken,
+        amountCents: expectedAmountInCents,
+        orderNumber,
+        email,
+        // Server Embassy holds card payments; staff check them and capture in the admin (bank payments can't be held).
+        manualCapture: storeType === "serverembassy" && input.paymentMethod === "card",
+      });
+      squarePaymentDetails = squareService.paymentDetails(payment);
+      squarePaymentId = payment.id;
+      squareChargedCents = payment.amount_money?.amount ?? expectedAmountInCents;
+      paymentProvider = "square";
+      if (payment.status === "COMPLETED") paymentStatus = "paid";
+      else if (payment.status === "APPROVED") paymentStatus = "authorized";
+      // ACH debits start PENDING and clear in 1–3 business days.
+      else if (payment.status === "PENDING" && input.paymentMethod === "ach") paymentStatus = "pending";
+      else
+        throw new AppError(
+          402,
+          input.paymentMethod === "ach"
+            ? "Your bank payment was not accepted. Please try again or pay by card."
+            : "Your card payment was not completed. Please try again.",
+        );
+    } else if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
+      paymentProvider = input.paymentIntentId ? "stripe" : "";
+      if (input.paymentIntentId) {
+        const intent = await stripeService.retrievePaymentIntent(input.paymentIntentId, storeId);
+        const isAmountValid =
+          intent &&
+          intent.amount >= expectedAmountInCents &&
+          intent.currency.toLowerCase() === "usd";
+        if (intent?.refunded) throw new AppError(409, "This card payment was already refunded. Please pay again.");
+        if (intent && !isAmountValid) {
+          throw new AppError(409, "The order total changed while you were paying. Please review it and try again.");
+        }
+
+        if (intent && intent.status === "succeeded" && isAmountValid) {
+          paymentStatus = "paid";
+        } else if (intent && intent.status === "requires_capture" && isAmountValid) {
+          paymentStatus = "authorized";
+        } else {
+          paymentStatus = "pending";
+        }
+      } else {
+        paymentStatus = "pending";
+      }
+    }
+
+    const customer =
+      input.customerId && isValidObjectId(input.customerId) ? await Customer.exists({ _id: input.customerId }) : null;
+    const order = await Order.create({
+      orderNumber,
+      customerId: customer?._id,
+      email,
+      paymentMethod: input.paymentMethod,
+      paymentStatus,
+      ...(storeType === "serverembassy"
+        ? (() => {
+            const status = initialOrderStatus(paymentStatus);
+            return { status, statusHistory: [{ status, at: new Date(), by: "system", note: "Order placed" }] };
+          })()
+        : {}),
+      paymentIntentId: squarePaymentId || input.paymentIntentId || "",
+      paymentProvider,
+      ...(squarePaymentDetails ? { payment: squarePaymentDetails } : {}),
+      shippingMethodCode: resolvedShipping.shippingMethodCode,
+      shippingMethodName: resolvedShipping.shippingMethodName,
+      couponCode: input.couponCode,
+      notes: typeof input.notes === "string" ? input.notes.trim().slice(0, 2000) || undefined : undefined,
+      subtotal,
+      discount,
+      shippingCost,
+      tax,
+      total,
+      billingAddress: input.billingAddress || {},
+      shippingAddress: input.shippingAddress || {},
+      items: lineItems,
+      store: storeType,
+      type: storeType,
+      tiktokUsername: (input.tiktokUsername || "").replace("@", ""),
+      channel: input.channel || (storeType === "luckygirl" ? "TikTok Live" : "web"),
+    });
+
+    if (input.createAccount && input.password && !order.customerId) {
+      try {
+        const existing = await Customer.findOne({ email });
+        if (!existing) {
+          const bcryptModule = await import("bcryptjs");
+          const bcryptLib = (bcryptModule as any).default || bcryptModule;
+          const passwordHash = await bcryptLib.hash(input.password, 10);
+          const fullName = `${(input.billingAddress as Record<string, string>)?.firstName ?? ""} ${(input.billingAddress as Record<string, string>)?.lastName ?? ""}`.trim();
+          const newCust = await Customer.create({
+            email,
+            passwordHash,
+            fullName,
+            store: storeType,
+            type: storeType,
+          });
+          order.customerId = newCust._id;
+          await order.save();
+        }
+      } catch (err) {
+        console.warn("Auto-create customer notice:", err);
+      }
+    }
+
+    // The order exists from here on: a failed count must not undo it.
+    if (input.couponCode) {
+      await couponService.redeemCoupon(input.couponCode, storeType).catch((err) => console.error(`Coupon use of ${orderNumber} not counted:`, err));
+    }
+
+    // Asynchronously dispatch email notifications (receipt to customer, alert to operations)
+    sendOrderAlert(order as any).catch((mailErr) => {
+      console.error("❌ Failed to send order notification email:", mailErr);
+    });
+
+    return mapDoc(order);
+  } catch (e) {
+    for (const [productId, qty] of Array.from(decremented.entries())) {
+      await Product.updateOne({ _id: productId }, { $inc: { stock: qty } });
+    }
+    if (squarePaymentId) {
+      try {
+        // A hold is released; a charge is refunded.
+        if (squarePaymentDetails?.squareStatus === "APPROVED") await squareService.cancelPayment(storeId, squarePaymentId);
+        else await squareService.refundPayment(storeId, squarePaymentId, squareChargedCents, "Order could not be created");
+      } catch (refundErr) {
+        console.error(`Auto-refund of Square payment ${squarePaymentId} failed:`, refundErr);
+      }
+    }
+    // A Stripe payment is refunded by createOrder.
+    throw e;
+  }
+}
+
+/** Prices a cart from the catalog, settings, coupon and shipping quote; nothing comes from the browser. */
+async function priceOrder(input: CheckoutInput, storeType: string) {
   const settingsKey = storeType === "serverembassy" ? "serverembassy" : "default";
   const settings =
     (await StoreSettings.findOne({ key: settingsKey })) ||
@@ -311,168 +545,7 @@ export async function createOrder(input: CheckoutInput) {
   }
   const tax = (subtotal - discount) * taxRate;
   const total = subtotal - discount + shippingCost + tax;
-
-  const decremented = new Map<string, number>();
-  let squarePaymentId = "";
-  let squareChargedCents = 0;
-  let squarePaymentDetails: ReturnType<typeof squareService.paymentDetails> | undefined;
-
-  try {
-    for (const [i, { productId, sku, qty }] of lineItems.entries()) {
-      // Items named by SKU alone (Glossy Scoop's checkout) don't count down stock.
-      if (!productById.has(String(input.items[i].productId ?? ""))) continue;
-      const result = await Product.updateOne(
-        { _id: productId, status: "published", stock: { $gte: qty } },
-        { $inc: { stock: -qty } },
-      );
-      if (result.modifiedCount === 0) {
-        // Server Embassy sells every priced product (it orders in what it lacks): no count to take.
-        if (storeType === "serverembassy" && seInStock(productById.get(String(input.items[i].productId)) ?? {})) continue;
-        throw new AppError(400, `Insufficient stock for ${sku}`);
-      }
-      decremented.set(String(productId), (decremented.get(String(productId)) ?? 0) + qty);
-    }
-
-    const expectedAmountInCents = Math.round(total * 100);
-    let paymentStatus: "paid" | "authorized" | "pending" = "pending";
-    let paymentProvider = "";
-    const orderNumber = await nextOrderNumber(storeType);
-    if ((input.paymentMethod === "card" || input.paymentMethod === "ach") && input.squareSourceId) {
-      // Square: charge here, for the total computed above from catalog prices.
-      // The same call takes a card token or an ACH bank-account token.
-      const payment = await squareService.chargeCard({
-        store: storeId,
-        sourceId: input.squareSourceId,
-        verificationToken: input.squareVerificationToken,
-        amountCents: expectedAmountInCents,
-        orderNumber,
-        email,
-        // Server Embassy holds card payments; staff check them and capture in the admin (bank payments can't be held).
-        manualCapture: storeType === "serverembassy" && input.paymentMethod === "card",
-      });
-      squarePaymentDetails = squareService.paymentDetails(payment);
-      squarePaymentId = payment.id;
-      squareChargedCents = payment.amount_money?.amount ?? expectedAmountInCents;
-      paymentProvider = "square";
-      if (payment.status === "COMPLETED") paymentStatus = "paid";
-      else if (payment.status === "APPROVED") paymentStatus = "authorized";
-      // ACH debits start PENDING and clear in 1–3 business days.
-      else if (payment.status === "PENDING" && input.paymentMethod === "ach") paymentStatus = "pending";
-      else
-        throw new AppError(
-          402,
-          input.paymentMethod === "ach"
-            ? "Your bank payment was not accepted. Please try again or pay by card."
-            : "Your card payment was not completed. Please try again.",
-        );
-    } else if (input.paymentMethod === "stripe" || input.paymentMethod === "card") {
-      paymentProvider = input.paymentIntentId ? "stripe" : "";
-      if (input.paymentIntentId) {
-        const intent = await stripeService.retrievePaymentIntent(input.paymentIntentId, storeId);
-        const isAmountValid =
-          intent &&
-          intent.amount >= expectedAmountInCents &&
-          intent.currency.toLowerCase() === "usd";
-
-        if (intent && intent.status === "succeeded" && isAmountValid) {
-          paymentStatus = "paid";
-        } else if (intent && intent.status === "requires_capture" && isAmountValid) {
-          paymentStatus = "authorized";
-        } else {
-          paymentStatus = "pending";
-        }
-      } else {
-        paymentStatus = "pending";
-      }
-    }
-
-    const customer =
-      input.customerId && isValidObjectId(input.customerId) ? await Customer.exists({ _id: input.customerId }) : null;
-    const order = await Order.create({
-      orderNumber,
-      customerId: customer?._id,
-      email,
-      paymentMethod: input.paymentMethod,
-      paymentStatus,
-      ...(storeType === "serverembassy"
-        ? (() => {
-            const status = initialOrderStatus(paymentStatus);
-            return { status, statusHistory: [{ status, at: new Date(), by: "system", note: "Order placed" }] };
-          })()
-        : {}),
-      paymentIntentId: squarePaymentId || input.paymentIntentId || "",
-      paymentProvider,
-      ...(squarePaymentDetails ? { payment: squarePaymentDetails } : {}),
-      shippingMethodCode: resolvedShipping.shippingMethodCode,
-      shippingMethodName: resolvedShipping.shippingMethodName,
-      couponCode: input.couponCode,
-      notes: typeof input.notes === "string" ? input.notes.trim().slice(0, 2000) || undefined : undefined,
-      subtotal,
-      discount,
-      shippingCost,
-      tax,
-      total,
-      billingAddress: input.billingAddress || {},
-      shippingAddress: input.shippingAddress || {},
-      items: lineItems,
-      store: storeType,
-      type: storeType,
-      tiktokUsername: (input.tiktokUsername || "").replace("@", ""),
-      channel: input.channel || (storeType === "luckygirl" ? "TikTok Live" : "web"),
-    });
-
-    if (input.createAccount && input.password && !order.customerId) {
-      try {
-        const existing = await Customer.findOne({ email });
-        if (!existing) {
-          const bcryptModule = await import("bcryptjs");
-          const bcryptLib = (bcryptModule as any).default || bcryptModule;
-          const passwordHash = await bcryptLib.hash(input.password, 10);
-          const fullName = `${(input.billingAddress as Record<string, string>)?.firstName ?? ""} ${(input.billingAddress as Record<string, string>)?.lastName ?? ""}`.trim();
-          const newCust = await Customer.create({
-            email,
-            passwordHash,
-            fullName,
-            store: storeType,
-            type: storeType,
-          });
-          order.customerId = newCust._id;
-          await order.save();
-        }
-      } catch (err) {
-        console.warn("Auto-create customer notice:", err);
-      }
-    }
-
-    if (input.couponCode) await couponService.redeemCoupon(input.couponCode, storeType);
-
-    // Asynchronously dispatch email notifications (receipt to customer, alert to operations)
-    sendOrderAlert(order as any).catch((mailErr) => {
-      console.error("❌ Failed to send order notification email:", mailErr);
-    });
-
-    return mapDoc(order);
-  } catch (e) {
-    for (const [productId, qty] of Array.from(decremented.entries())) {
-      await Product.updateOne({ _id: productId }, { $inc: { stock: qty } });
-    }
-    if (squarePaymentId) {
-      try {
-        // A hold is released; a charge is refunded.
-        if (squarePaymentDetails?.squareStatus === "APPROVED") await squareService.cancelPayment(storeId, squarePaymentId);
-        else await squareService.refundPayment(storeId, squarePaymentId, squareChargedCents, "Order could not be created");
-      } catch (refundErr) {
-        console.error(`Auto-refund of Square payment ${squarePaymentId} failed:`, refundErr);
-      }
-    } else if (input.paymentIntentId && (input.paymentMethod === "stripe" || input.paymentMethod === "card")) {
-      try {
-        await stripeService.refundPaymentIntent(input.paymentIntentId, storeId);
-      } catch (refundErr) {
-        console.error("Auto-refund failed on order creation error:", refundErr);
-      }
-    }
-    throw e;
-  }
+  return { subtotal, discount, shippingCost, tax, total, lineItems, productById, resolvedShipping, storeId };
 }
 
 export async function listOrders(query: {

@@ -237,7 +237,7 @@ router.get("/settings", async (req, res, next) => {
       (req.headers.origin as string) ||
       (req.headers.referer as string) ||
       "";
-    res.json(await catalogService.getStoreSettings(origin));
+    res.json(await catalogService.getPublicStoreSettings(origin));
   } catch (e) {
     next(e);
   }

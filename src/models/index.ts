@@ -432,6 +432,9 @@ const orderSchema = new Schema(
   { timestamps: true },
 );
 
+// One payment pays for one order, also when two requests arrive together.
+orderSchema.index({ paymentIntentId: 1 }, { unique: true, partialFilterExpression: { paymentIntentId: { $gt: "" } } });
+
 const customerSchema = new Schema(
   {
     email: { type: String, required: true, unique: true, lowercase: true },
