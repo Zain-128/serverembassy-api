@@ -21,6 +21,7 @@ import * as fedexService from "./fedex.service.js";
 import { sendOrderAlert, sendOrderStatusEmail, sendQuoteAlert } from "./email.service.js";
 import { carrierTrackingUrl, initialOrderStatus, orderStatusLabel } from "../lib/orderStatus.js";
 import { createHmac } from "node:crypto";
+import { lgsPromoDiscount, lgsShipping } from "../lib/lgs-pricing.js";
 import { seInStock, seUnitPrice } from "./se-pricing.service.js";
 
 const ORDER_NUMBER_BASE = 1000;
@@ -409,7 +410,8 @@ async function priceOrder(input: CheckoutInput, storeType: string) {
     (await StoreSettings.findOne({ key: settingsKey })) ||
     (await StoreSettings.findOne({ key: "default" }));
   const threshold = settings?.freeShippingThreshold ?? 199;
-  const taxRate = settings?.taxRate ?? 0.07;
+  // Glossy Scoop sells in Pakistan: no US sales tax.
+  const taxRate = storeType === "luckygirl" ? 0 : (settings?.taxRate ?? 0.07);
 
   // STRICT CATALOG INTEGRITY: Every item must be a real published catalog product
   const mongoIds = input.items
@@ -523,7 +525,9 @@ async function priceOrder(input: CheckoutInput, storeType: string) {
   });
 
   const storeId = stripeService.resolveStore(storeType);
-  const resolvedShipping = await fedexService.resolveOrderShipping({
+  const resolvedShipping = storeType === "luckygirl"
+    ? lgsShipping(input.shippingMethodCode, input.shippingAddress?.state)
+    : await fedexService.resolveOrderShipping({
     store: storeId,
     subtotal,
     freeShippingThreshold: threshold,
@@ -540,8 +544,8 @@ async function priceOrder(input: CheckoutInput, storeType: string) {
 
   let discount = 0;
   if (input.couponCode) {
-    const validated = await couponService.validateCoupon(input.couponCode, subtotal, storeType);
-    discount = validated.discount;
+    const promo = storeType === "luckygirl" ? lgsPromoDiscount(input.couponCode, subtotal) : null;
+    discount = promo ?? (await couponService.validateCoupon(input.couponCode, subtotal, storeType)).discount;
   }
   const tax = (subtotal - discount) * taxRate;
   const total = subtotal - discount + shippingCost + tax;

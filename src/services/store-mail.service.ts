@@ -623,12 +623,14 @@ export async function sendOrderEmails(order: OrderForMail, teamAlertHtml: string
     paymentMessage: paymentMessage(order),
   };
   const results: boolean[] = [];
+  // Glossy Scoop's checkout has no email field: it sends a placeholder that cannot receive mail.
+  const noEmail = order.email.endsWith(".invalid");
   const alert = await settingsFor("order_alert");
   if (alert.enabled && alert.to.length) {
-    results.push(await deliver(alert, { to: alert.to, subject: fillTemplate(alert.subject, vars), html: teamAlertHtml, replyTo: `"${name.replace(/"/g, "")}" <${order.email}>` }));
+    results.push(await deliver(alert, { to: alert.to, subject: fillTemplate(alert.subject, vars), html: teamAlertHtml, ...(noEmail ? {} : { replyTo: `"${name.replace(/"/g, "")}" <${order.email}>` }) }));
   }
   const conf = await settingsFor("order_confirmation");
-  if (conf.enabled) {
+  if (conf.enabled && !noEmail) {
     const { subject, html } = renderOrderConfirmationEmail(order, textFrom(conf, vars));
     results.push(await deliver(conf, { to: order.email, subject, html }));
   }
